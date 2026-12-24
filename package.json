@@ -1,26 +1,16 @@
 {
   "name": "claix-ai",
-  "version": "1.2.0",
-  "description": "Official TypeScript SDK for Claix: safe database access for AI agents. Retrieve reads, Guard checks INSERT/UPDATE/DELETE, and Ingest turns documents into JSON.",
+  "version": "2.0.0",
+  "description": "Official TypeScript SDK for Claix: tenant-scoped Retrieve, Guard (check, execute_on_allow, approvals) and CAS Rollback against Claix Cloud or self-hosted claix-core.",
   "type": "module",
-  "main": "./dist/index.js",
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
-    },
-    "./langchain": {
-      "types": "./dist/integrations/langchain.d.ts",
-      "import": "./dist/integrations/langchain.js"
-    },
-    "./llamaindex": {
-      "types": "./dist/integrations/llamaindex.d.ts",
-      "import": "./dist/integrations/llamaindex.js"
-    },
-    "./crewai": {
-      "types": "./dist/integrations/crewai.d.ts",
-      "import": "./dist/integrations/crewai.js"
+      "import": "./dist/index.js",
+      "require": "./dist/index.cjs"
     }
   },
   "files": [
@@ -28,26 +18,24 @@
     "README.md",
     "LICENSE"
   ],
+  "sideEffects": false,
   "keywords": [
     "claix",
     "database-security",
     "sql-guardrails",
-    "text-to-sql",
     "postgres",
     "mysql",
+    "sqlite",
     "mcp",
-    "document-intelligence",
-    "langchain",
-    "crewai",
-    "llamaindex"
+    "ai-agents"
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Gaelproodoos/claix-typescript.git"
+    "url": "git+https://github.com/claix-dev/claix-typescript.git"
   },
   "homepage": "https://www.claix.dev/documentation/sdks/typescript",
   "bugs": {
-    "url": "https://github.com/Gaelproodoos/claix-typescript/issues"
+    "url": "https://github.com/claix-dev/claix-typescript/issues"
   },
   "author": {
     "name": "Claix",
@@ -58,29 +46,17 @@
     "node": ">=18"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json"
+    "build": "tsup src/index.ts --format esm,cjs --dts --clean",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run",
+    "test:unit": "vitest run test/unit test/contract",
+    "test:e2e": "vitest run test/e2e"
   },
+  "dependencies": {},
   "devDependencies": {
-    "typescript": "^5.6.3"
-  },
-  "peerDependencies": {
-    "@crewai-ts/core": ">=0.2.6",
-    "@langchain/core": ">=0.3.0",
-    "llamaindex": ">=0.8.0",
-    "zod": "^3.23.0"
-  },
-  "peerDependenciesMeta": {
-    "@crewai-ts/core": {
-      "optional": true
-    },
-    "@langchain/core": {
-      "optional": true
-    },
-    "llamaindex": {
-      "optional": true
-    },
-    "zod": {
-      "optional": true
-    }
+    "@types/node": "^24.0.0",
+    "tsup": "^8.5.0",
+    "typescript": "^5.6.3",
+    "vitest": "^3.2.4"
   }
 }

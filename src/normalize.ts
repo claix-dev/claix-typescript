@@ -1,0 +1,129 @@
+import type { GuardDecision, GuardRollbackSummary, GuardViolation, RetrieveResult } from "./types.js";
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
+
+function asString(value: unknown): string | null {
+  return typeof value === "string" && value ? value : null;
+}
+
+function asNumber(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function columnsOf(rows: Record<string, unknown>[]): string[] {
+  const seen = new Set<string>();
+  for (const row of rows) {
+    for (const key of Object.keys(row)) seen.add(key);
+  }
+  return [...seen];
+}
+
+function rowsFrom(value: unknown): Record<string, unknown>[] {
+  if (Array.isArray(value)) {
+    return value.filter((item) => item && typeof item === "object" && !Array.isArray(item)) as Record<string, unknown>[];
+  }
+  const record = asRecord(value);
+  if (Array.isArray(record.rows)) return rowsFrom(record.rows);
+  return [];
+}
+
+export function normalizeRetrieve<TRow = Record<string, unknown>>(payload: unknown): RetrieveResult<TRow> {
+  const body = asRecord(payload);
+  const requestId = asString(body.trace_id) ?? asString(body.log_id);
+  let rows: Record<string, unknown>[] = [];
+  let truncated = body.truncated === true;
+  let answers: unknown[] | null = null;
+
+  if (Array.isArray(body.rows)) {
+    rows = rowsFrom(body.rows);
+  } else if (Array.isArray(body.ia_response)) {
+    answers = body.ia_response;
+    const collected: Record<string, unknown>[] = [];
+    for (const item of body.ia_response) {
+      const record = asRecord(item);
+      if (Array.isArray(record.rows)) {
+        collected.push(...rowsFrom(record.rows));
+        if (record.truncated === true) truncated = true;
+      }
+    }
+    rows = collected;
+  }
+
+  return {
+    rows: rows as TRow[],
+    rowCount: rows.length,
+    columns: columnsOf(rows),
+    truncated,
+    requestId,
+    traceId: requestId,
+    route: asString(body.route),
+    answers,
+    raw: payload,
+  };
+}
+
+function normalizeViolation(value: unknown): GuardViolation {
+  const row = asRecord(value);
+  return {
+    guardId: asString(row.guard_id),
+    guardName: asString(row.guard_name),
+    ruleId: asString(row.rule_id),
+    ruleTitle: asString(row.rule_title),
+    code: asString(row.code),
+    message: asString(row.message),
+    guard_id: asString(row.guard_id),
+    guard_name: asString(row.guard_name),
+    rule_id: asString(row.rule_id),
+    rule_title: asString(row.rule_title),
+  };
+}
+
+function normalizeRollback(value: unknown): GuardRollbackSummary | null {
+  if (!value || typeof value !== "object") return null;
+  const row = asRecord(value);
+  return {
+    status: asString(row.status) ?? "unknown",
+    id: asString(row.id) ?? undefined,
+    path: asString(row.path) ?? undefined,
+    scope: asString(row.scope) ?? undefined,
+    rows: asNumber(row.rows) ?? asNumber(row.row_count) ?? undefined,
+    rowCount: asNumber(row.row_count) ?? asNumber(row.rows) ?? undefined,
+    bytes: asNumber(row.bytes) ?? undefined,
+    stored: typeof row.stored === "boolean" ? row.stored : undefined,
+    pushed: typeof row.pushed === "boolean" ? row.pushed : undefined,
+    expiresAt: asString(row.expires_at),
+  };
+}
+
+export function normalizeDecision(payload: unknown): GuardDecision {
+  const body = asRecord(payload);
+  const verdict = asString(body.verdict);
+  const needsApproval = body.needs_approval === true || verdict === "needs_approval";
+  const allowed = body.allowed === true;
+  const status: GuardDecision["status"] = needsApproval ? "needs_approval" : allowed ? "allow" : "deny";
+  const violations = Array.isArray(body.violations) ? body.violations.map(normalizeViolation) : [];
+  const rollback = normalizeRollback(body.rollback);
+  const executed = body.executed === true;
+  return {
+    allowed,
+    status,
+    executed,
+    expectedRowCount: asNumber(body.expected_row_count) ?? asNumber(body.affected_rows),
+    affectedRowCount: executed ? (asNumber(body.affected_row_count) ?? asNumber(body.expected_row_count)) : asNumber(body.affected_row_count),
+    decisionId: asString(body.decision_id),
+    rollbackId: rollback?.id ?? asString(body.decision_id),
+    code: asString(body.code),
+    reason: asString(body.reason),
+    message: asString(body.reason) ?? asString(body.message),
+    operation: asString(body.operation),
+    table: asString(body.table),
+    violations,
+    matchedRule: violations.find((item) => item.ruleId) ?? violations[0] ?? null,
+    rollback,
+    needsApproval,
+    requestId: asString(body.decision_id),
+    raw: payload,
+  };
+}

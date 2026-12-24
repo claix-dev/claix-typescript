@@ -1,371 +1,486 @@
-import { readFile } from "node:fs/promises";
-import { basename } from "node:path";
 import {
-  ClaixAPIError,
-  ClaixAuthenticationError,
-  ClaixConnectionError,
-  ClaixError,
-  ClaixNotFoundError,
-  ClaixRateLimitError,
-  ClaixTimeoutError,
-  ClaixValidationError,
+  DEFAULT_TIMEOUT_MS,
+  readEnv,
+  resolveMode,
+  resolveOrigin,
+  SDK_VERSION,
+  type ResolvedConfig,
+} from "./config.js";
+import {
+  ClaixApprovalDriftError,
+  ClaixApprovalRequiredError,
+  ClaixConfigError,
+  ClaixPolicyDeniedError,
+  flattenDriftedPks,
+  maskKey,
 } from "./errors.js";
-import { QuestionInput, validateQuestions, validateRetrieveQuestions } from "./questions.js";
+import { tenantBody, tenantHeaders } from "./headers.js";
+import { normalizeDecision, normalizeRetrieve } from "./normalize.js";
+import { normalizeParams } from "./params.js";
+import { cloudPath, corePath, Transport, type FetchLike } from "./transport.js";
 import type {
-  CheckSqlResponse,
-  FileInput,
-  JsonRecord,
-  RetrieveSuccessResponse,
-  SchemaBody,
-  SchemaType,
-  SqlParam,
+  ApprovalRecord,
+  ClaixMode,
+  GuardCheckInput,
+  GuardDecision,
+  GuardExecuteResult,
+  GuardExecutor,
+  HealthResult,
+  RequestOptions,
+  ResolvedMode,
+  RetrieveInput,
+  RetrieveResult,
+  RollbackApplyResult,
+  RollbackCapabilities,
+  RollbackGetOptions,
+  RollbackGetResult,
+  RollbackVerifyResult,
 } from "./types.js";
 
-export const DEFAULT_API_BASE_URL = "https://claix.dev/api";
-export const DEFAULT_ORIGIN = "https://claix.dev";
-const DEFAULT_TIMEOUT = 120_000;
-const DEFAULT_MAX_RETRIES = 3;
-const RETRYABLE = new Set([429, 502, 503, 504]);
-const USER_AGENT = "claix-typescript/1.2.0";
+export const DEFAULT_API_BASE_URL = "https://www.claix.dev";
+export const DEFAULT_ORIGIN = "https://www.claix.dev";
 
-export interface ClaixClientOptions {
+export type ClaixClientOptions = {
   apiKey?: string;
+  adminKey?: string;
+  connectionId?: string;
   baseUrl?: string;
   origin?: string;
+  mode?: ClaixMode;
   timeout?: number;
   maxRetries?: number;
-}
+  fetch?: FetchLike;
+};
 
-function originFromBase(baseUrl: string): string {
-  const parsed = new URL(baseUrl);
-  return `${parsed.protocol}//${parsed.host}`;
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function retryDelay(attempt: number, retryAfter?: number): number {
-  if (retryAfter != null) return Math.max(0, retryAfter) * 1000;
-  return Math.min(8000, 2 ** attempt * 1000 + Math.random() * 1000);
-}
-
-async function raiseForStatus(response: Response): Promise<void> {
-  if (response.status < 400) return;
-  let payload: unknown;
-  const text = await response.text();
-  try {
-    payload = text ? JSON.parse(text) : {};
-  } catch {
-    payload = { error: text };
-  }
-  const body = (payload ?? {}) as { error?: string; detalle?: string; message?: string };
-  const errorText = body.error ?? "";
-  const detalle = body.detalle ?? body.message ?? "";
-  let message = errorText || detalle || `Claix API error (HTTP ${response.status})`;
-  if (errorText && detalle && !errorText.includes(detalle)) {
-    message = `${errorText} (${detalle})`;
-  }
-  const options = { statusCode: response.status, payload };
-  if (response.status === 401) throw new ClaixAuthenticationError(message, options);
-  if (response.status === 404) throw new ClaixNotFoundError(message, options);
-  if ([400, 405, 413, 422].includes(response.status)) {
-    throw new ClaixValidationError(message, options);
-  }
-  if (response.status === 429) {
-    const header = response.headers.get("Retry-After");
-    const retryAfter = header ? Number(header) : undefined;
-    throw new ClaixRateLimitError(message, {
-      ...options,
-      retryAfter: Number.isFinite(retryAfter) ? retryAfter : undefined,
-    });
-  }
-  throw new ClaixAPIError(message, options);
-}
-
-function schemaPayload(body: SchemaBody): SchemaBody {
-  const payload: SchemaBody = {
-    name: body.name,
-    type: body.type,
-    schema_definition: body.schema_definition,
-  };
-  if (body.is_agent_mode != null) payload.is_agent_mode = body.is_agent_mode;
-  if (body.agent_definition != null) payload.agent_definition = body.agent_definition;
-  if (body.resumen_agent != null) payload.resumen_agent = body.resumen_agent;
-  if (body.window_context != null) payload.window_context = body.window_context;
-  if (body.window_time != null) payload.window_time = body.window_time;
-  if (body.cita_por_campo != null) payload.cita_por_campo = body.cita_por_campo;
-  return payload;
-}
-
-async function toFilePart(
-  file: FileInput,
-  defaultName: string,
-  contentType: string,
-): Promise<{ filename: string; data: Blob; contentType: string }> {
-  if (typeof file === "string") {
-    const data = await readFile(file);
-    return { filename: basename(file), data: new Blob([Buffer.from(data)]), contentType };
-  }
-  if (file instanceof Uint8Array) {
-    return { filename: defaultName, data: new Blob([Buffer.from(file)]), contentType };
-  }
-  if (typeof Blob !== "undefined" && file instanceof Blob) {
-    return { filename: defaultName, data: file, contentType };
-  }
-  const named = file as { filename: string; data: Uint8Array | Blob; contentType?: string };
-  const data =
-    named.data instanceof Blob ? named.data : new Blob([Buffer.from(named.data)]);
-  return {
-    filename: named.filename,
-    data,
-    contentType: named.contentType ?? contentType,
-  };
+function asRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 }
 
 export class ClaixClient {
-  readonly apiKey: string;
+  readonly mode: ResolvedMode;
   readonly baseUrl: string;
   readonly origin: string;
   readonly timeout: number;
   readonly maxRetries: number;
+  readonly connectionId: string | null;
+  readonly version = SDK_VERSION;
+
+  readonly #apiKey: string | null;
+  readonly #adminKey: string | null;
+  readonly #config: ResolvedConfig;
+  readonly #transport: Transport;
 
   constructor(options: ClaixClientOptions = {}) {
-    const key = options.apiKey ?? process.env.CLAIX_API_KEY;
-    if (!key) {
-      throw new ClaixAuthenticationError(
-        "Missing Claix API key. Pass apiKey or set CLAIX_API_KEY.",
+    const envBase = readEnv("CLAIX_BASE_URL");
+    const baseUrl = options.baseUrl ?? options.origin ?? envBase;
+    const mode = resolveMode(options.mode ?? "auto", baseUrl);
+    const resolved = resolveOrigin(mode, baseUrl);
+    const apiKey = options.apiKey ?? readEnv("CLAIX_API_KEY") ?? null;
+    const adminKey = options.adminKey ?? readEnv("CLAIX_ADMIN_KEY") ?? null;
+    if (mode === "cloud" && !apiKey) {
+      throw new ClaixConfigError("Missing Claix API key. Pass apiKey or set CLAIX_API_KEY.");
+    }
+    if (mode === "core" && !apiKey) {
+      throw new ClaixConfigError("claix-core requires CLAIX_API_KEY (at least 16 characters). Pass apiKey or set CLAIX_API_KEY.");
+    }
+    this.mode = mode;
+    this.baseUrl = resolved.origin;
+    this.origin = resolved.origin;
+    this.timeout = options.timeout ?? DEFAULT_TIMEOUT_MS;
+    this.maxRetries = options.maxRetries ?? 0;
+    this.connectionId = options.connectionId ?? readEnv("CLAIX_CONNECTION_ID") ?? null;
+    this.#apiKey = apiKey;
+    this.#adminKey = adminKey;
+    this.#config = {
+      mode,
+      origin: resolved.origin,
+      apiKey,
+      adminKey,
+      connectionId: this.connectionId,
+      timeout: this.timeout,
+      maxRetries: this.maxRetries,
+      cloudStyle: resolved.cloudStyle,
+    };
+    const fetchImpl = options.fetch ?? globalThis.fetch;
+    if (typeof fetchImpl !== "function") {
+      throw new ClaixConfigError("A global fetch implementation is required (Node 18+, or pass fetch in the constructor).");
+    }
+    this.#transport = new Transport(this.#config, fetchImpl.bind(globalThis));
+  }
+
+  get apiKeyMasked(): string {
+    return maskKey(this.#apiKey);
+  }
+
+  toJSON(): Record<string, unknown> {
+    return {
+      mode: this.mode,
+      baseUrl: this.baseUrl,
+      timeout: this.timeout,
+      maxRetries: this.maxRetries,
+      connectionId: this.connectionId,
+      apiKey: this.apiKeyMasked,
+      adminKey: this.#adminKey ? maskKey(this.#adminKey) : null,
+    };
+  }
+
+  [Symbol.for("nodejs.util.inspect.custom")](): string {
+    return `ClaixClient ${JSON.stringify(this.toJSON())}`;
+  }
+
+  async health(options: RequestOptions = {}): Promise<HealthResult> {
+    if (this.mode !== "core") {
+      throw new ClaixConfigError("health() is available on claix-core (GET /health). Claix Cloud does not expose that route.");
+    }
+    const payload = await this.#transport.request({
+      method: "GET",
+      path: corePath("health"),
+      timeout: options.timeout,
+      signal: options.signal,
+      retryable: true,
+      auth: "none",
+    });
+    const body = asRecord(payload);
+    return { ok: body.ok === true, version: typeof body.version === "string" ? body.version : null, raw: payload };
+  }
+
+  async status(options: RequestOptions = {}): Promise<unknown> {
+    if (this.mode !== "core") {
+      throw new ClaixConfigError("status() is available on claix-core (GET /status).");
+    }
+    return this.#transport.request({
+      method: "GET",
+      path: corePath("status"),
+      timeout: options.timeout,
+      signal: options.signal,
+      retryable: true,
+      auth: "agent",
+    });
+  }
+
+  retrieve = Object.assign(
+    <TRow = Record<string, unknown>>(input: RetrieveInput): Promise<RetrieveResult<TRow>> => this.retrieveCall<TRow>(input),
+    {
+      ask: (
+        agent: string,
+        questions: RetrieveInput["questions"],
+        options: Omit<RetrieveInput, "agent" | "questions"> = {},
+      ): Promise<RetrieveResult> => this.retrieveCall({ ...options, agent, questions }),
+    },
+  );
+
+  private async retrieveCall<TRow = Record<string, unknown>>(input: RetrieveInput): Promise<RetrieveResult<TRow>> {
+    const agent = input.agent?.trim();
+    if (!agent) throw new ClaixConfigError("retrieve() needs an agent name. HTTP Retrieve is POST /retrieve/{agent}.");
+    if (this.mode === "cloud" && input.route) {
+      throw new ClaixConfigError("Claix Cloud Retrieve currently accepts questions, not a direct route call. Use questions, or point the client at claix-core.");
+    }
+    if (!input.route && !input.question && !(input.questions && input.questions.length)) {
+      throw new ClaixConfigError("retrieve() needs route+variables (claix-core) or question/questions. Agent-supplied SQL is not an HTTP Retrieve field.");
+    }
+    const body: Record<string, unknown> = { ...tenantBody(input) };
+    if (input.route) {
+      body.route = input.route;
+      body.variables = input.variables ?? {};
+      if (input.question) body.question = input.question;
+      if (input.format) body.format = input.format;
+    } else if (input.questions) {
+      body.questions = input.questions;
+      if (input.format) body.format = input.format;
+    } else {
+      body.question = input.question;
+      if (input.format) body.format = input.format;
+    }
+    if (input.explain) body.explain = true;
+    const path = this.mode === "cloud" ? cloudPath(this.#config, "retrieve", agent) : corePath("retrieve", agent);
+    const payload = await this.#transport.request({
+      method: "POST",
+      path,
+      json: body,
+      headers: tenantHeaders(input),
+      timeout: input.timeout,
+      signal: input.signal,
+      retryable: true,
+      auth: "agent",
+    });
+    return normalizeRetrieve<TRow>(payload);
+  }
+
+  readonly guard = {
+    check: (input: GuardCheckInput | string, maybe?: Omit<GuardCheckInput, "sql">) => this.checkSql(input, maybe),
+    execute: <TResult = unknown>(input: GuardCheckInput & { executor?: GuardExecutor<TResult> }) => this.executeGuarded(input),
+    redeem: (decisionId: string, input: Omit<GuardCheckInput, "decisionId">) => this.checkSql({ ...input, decisionId }),
+  };
+
+  readonly approvals = {
+    list: (status?: string, options: RequestOptions = {}) => this.listApprovals(status, options),
+    get: (id: string, options: RequestOptions = {}) => this.getApproval(id, options),
+    approve: (id: string, note?: string, options: RequestOptions = {}) => this.decideApproval(id, "approve", note, options),
+    reject: (id: string, note?: string, options: RequestOptions = {}) => this.decideApproval(id, "reject", note, options),
+  };
+
+  readonly rollback = {
+    get: (rollbackId: string, options: RollbackGetOptions = {}) => this.rollbackGet(rollbackId, options),
+    getSql: async (rollbackId: string, options: RollbackGetOptions = {}) => {
+      const shown = await this.rollbackGet(rollbackId, { ...options, includeSql: true });
+      return shown.sql;
+    },
+    verify: (rollbackId: string, options: RequestOptions = {}) => this.rollbackVerify(rollbackId, options),
+    apply: (rollbackId: string, options: RequestOptions & { tenantId?: string | number; tenantVars?: GuardCheckInput["tenantVars"]; actorId?: string } = {}) =>
+      this.rollbackApply(rollbackId, options),
+    capabilities: (options: RequestOptions = {}) => this.rollbackCapabilities(options),
+  };
+
+  async executeGuardedWrite<TResult = unknown>(input: GuardCheckInput & { executor?: GuardExecutor<TResult> }): Promise<GuardExecuteResult<TResult>> {
+    return this.executeGuarded(input);
+  }
+
+  private async checkSql(input: GuardCheckInput | string, maybe?: Omit<GuardCheckInput, "sql">): Promise<GuardDecision> {
+    const request: GuardCheckInput = typeof input === "string" ? { sql: input, ...(maybe ?? {}) } : input;
+    const sql = request.sql?.trim();
+    if (!sql) throw new ClaixConfigError("sql is required.");
+    const body: Record<string, unknown> = { sql };
+    const params = normalizeParams(request.params);
+    if (params !== undefined) body.params = params;
+    if (request.decisionId) body.decision_id = request.decisionId;
+    const connectionId = request.connectionId ?? this.connectionId;
+    if (this.mode === "cloud" && connectionId) body.connection_id = connectionId;
+    const path = this.mode === "cloud" ? cloudPath(this.#config, "check") : corePath("check");
+    const payload = await this.#transport.request({
+      method: "POST",
+      path,
+      json: body,
+      headers: tenantHeaders(request),
+      timeout: request.timeout,
+      signal: request.signal,
+      retryable: false,
+      auth: "agent",
+    });
+    return normalizeDecision(payload);
+  }
+
+  private async executeGuarded<TResult>(input: GuardCheckInput & { executor?: GuardExecutor<TResult> }): Promise<GuardExecuteResult<TResult>> {
+    const decision = await this.checkSql(input);
+    if (decision.code === "approval_state_drift") {
+      throw new ClaixApprovalDriftError(decision.reason ?? "The approved rows changed before redeem.", {
+        code: decision.code,
+        decision,
+        requestId: decision.decisionId,
+      });
+    }
+    if (decision.status === "needs_approval") {
+      throw new ClaixApprovalRequiredError(decision.reason ?? "A person must approve this write.", {
+        code: decision.code ?? "needs_approval",
+        decisionId: decision.decisionId,
+        decision,
+        requestId: decision.decisionId,
+      });
+    }
+    if (!decision.allowed || decision.status === "deny") {
+      throw new ClaixPolicyDeniedError(decision.reason ?? "Guard denied the write.", {
+        code: decision.code ?? undefined,
+        decision,
+        violations: decision.violations,
+        requestId: decision.decisionId,
+      });
+    }
+    if (decision.executed) {
+      return {
+        executedBy: "claix",
+        decision,
+        affectedRowCount: decision.affectedRowCount,
+        rollbackId: decision.rollbackId,
+        result: undefined,
+      };
+    }
+    if (!input.executor) {
+      throw new ClaixConfigError(
+        "This Guard is check-only (execute_on_allow is false), so Claix did not run the write. Enable execute_on_allow on the rule, or pass an executor callback.",
       );
     }
-    this.apiKey = key;
-    this.baseUrl = (options.baseUrl ?? DEFAULT_API_BASE_URL).replace(/\/$/, "");
-    this.origin = (options.origin ?? originFromBase(this.baseUrl)).replace(/\/$/, "");
-    this.timeout = options.timeout ?? DEFAULT_TIMEOUT;
-    this.maxRetries = options.maxRetries ?? DEFAULT_MAX_RETRIES;
+    const result = await input.executor(input.sql, input.params, decision);
+    return {
+      executedBy: "client",
+      decision,
+      affectedRowCount: decision.expectedRowCount,
+      rollbackId: decision.rollbackId,
+      result,
+    };
   }
 
-  private async request(
-    method: string,
-    url: string,
-    init: { json?: unknown; form?: FormData; expectJson?: boolean } = {},
-  ): Promise<unknown> {
-    const expectJson = init.expectJson !== false;
-    let lastError: ClaixError | undefined;
-    const attempts = this.maxRetries + 1;
-    for (let attempt = 0; attempt < attempts; attempt += 1) {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), this.timeout);
-      try {
-        const headers: Record<string, string> = {
-          "x-api-key": this.apiKey,
-          "User-Agent": USER_AGENT,
-          Accept: "application/json",
-        };
-        let body: BodyInit | undefined;
-        if (init.form) {
-          body = init.form;
-        } else if (init.json !== undefined) {
-          headers["Content-Type"] = "application/json";
-          body = JSON.stringify(init.json);
-        }
-        const response = await fetch(url, { method, headers, body, signal: controller.signal });
-        clearTimeout(timer);
-        if (RETRYABLE.has(response.status) && attempt < attempts - 1) {
-          const header = response.headers.get("Retry-After");
-          const retryAfter = header ? Number(header) : undefined;
-          await response.arrayBuffer();
-          await sleep(retryDelay(attempt, Number.isFinite(retryAfter) ? retryAfter : undefined));
-          continue;
-        }
-        if (!expectJson) {
-          await raiseForStatus(response.clone());
-          return new Uint8Array(await response.arrayBuffer());
-        }
-        await raiseForStatus(response);
-        if (response.status === 204) return {};
-        const contentType = response.headers.get("content-type") ?? "";
-        if (!contentType.includes("json")) {
-          return new Uint8Array(await response.arrayBuffer());
-        }
-        return (await response.json()) as unknown;
-      } catch (error) {
-        clearTimeout(timer);
-        if (error instanceof ClaixError) {
-          if (error instanceof ClaixRateLimitError && attempt < attempts - 1) {
-            await sleep(retryDelay(attempt, error.retryAfter));
-            lastError = error;
-            continue;
-          }
-          throw error;
-        }
-        const aborted = error instanceof Error && error.name === "AbortError";
-        lastError = aborted
-          ? new ClaixTimeoutError(`Request timed out after ${this.timeout}ms`)
-          : new ClaixConnectionError(`Connection error: ${(error as Error).message}`);
-        if (attempt >= attempts - 1) throw lastError;
-        await sleep(retryDelay(attempt));
-      }
+  private requireCoreApprovals(): void {
+    if (this.mode !== "core") {
+      throw new ClaixConfigError(
+        "Approval list/approve/reject are claix-core operator routes (CLAIX_ADMIN_KEY). On Claix Cloud a person approves in Slack or the dashboard; the agent then redeems decision_id with guard.redeem() or guard.check({ decisionId }).",
+      );
     }
-    throw lastError ?? new ClaixAPIError("Request failed after retries");
   }
 
-  private async upload(
-    slug: string,
-    file: FileInput,
-    schemaId: string,
-    options: { spaceId?: string; isAgentMode?: boolean; defaultName: string; contentType: string },
-  ): Promise<JsonRecord> {
-    const part = await toFilePart(file, options.defaultName, options.contentType);
-    const form = new FormData();
-    form.set("schema_id", schemaId);
-    if (options.spaceId) form.set("space_id", options.spaceId);
-    form.set("file", part.data, part.filename);
-    const url = options.isAgentMode
-      ? `${this.origin}/agent/${slug}`
-      : `${this.baseUrl}/${slug}`;
-    return (await this.request("POST", url, { form })) as JsonRecord;
+  private async listApprovals(status: string | undefined, options: RequestOptions): Promise<ApprovalRecord[]> {
+    this.requireCoreApprovals();
+    const query = status ? `?status=${encodeURIComponent(status)}` : "";
+    const payload = await this.#transport.request({
+      method: "GET",
+      path: `${corePath("approvals")}${query}`,
+      timeout: options.timeout,
+      signal: options.signal,
+      retryable: true,
+      auth: "admin",
+    });
+    const items = Array.isArray(asRecord(payload).approvals) ? asRecord(payload).approvals as unknown[] : [];
+    return items.map((item) => this.normalizeApproval(item));
   }
 
-  /** Ask a Retrieve agent. The agent reads only the tables and columns you allowed. */
-  retrieve = {
-    ask: async (agentName: string, questions: QuestionInput[]): Promise<RetrieveSuccessResponse> => {
-      const name = agentName.trim();
-      if (!name) throw new ClaixValidationError("agent_name is required.");
-      return (await this.request(
-        "POST",
-        `${this.origin}/retrieve/${encodeURIComponent(name)}`,
-        { json: { questions: validateRetrieveQuestions(questions) } },
-      )) as RetrieveSuccessResponse;
-    },
-  };
+  private async getApproval(id: string, options: RequestOptions): Promise<ApprovalRecord> {
+    this.requireCoreApprovals();
+    const payload = await this.#transport.request({
+      method: "GET",
+      path: `${corePath("approvals", id)}`,
+      timeout: options.timeout,
+      signal: options.signal,
+      retryable: true,
+      auth: "admin",
+    });
+    return this.normalizeApproval(asRecord(payload).approval ?? payload);
+  }
 
-  /**
-   * Check an INSERT, UPDATE, or DELETE. Claix does not run the statement.
-   * A denial is still HTTP 200. Read `allowed`.
-   * `connectionId` is required only when the account has more than one active connection.
-   */
-  guard = {
-    check: async (
-      sql: string,
-      options?: { params?: SqlParam[]; connectionId?: string },
-    ): Promise<CheckSqlResponse> => {
-      const statement = sql.trim();
-      if (!statement) throw new ClaixValidationError("sql is required.");
-      const body: JsonRecord = { sql: statement };
-      if (options?.params !== undefined) body.params = options.params;
-      if (options?.connectionId) body.connection_id = options.connectionId;
-      return (await this.request("POST", `${this.origin}/check-sql`, {
-        json: body,
-      })) as CheckSqlResponse;
-    },
-  };
+  private async decideApproval(id: string, action: "approve" | "reject", note: string | undefined, options: RequestOptions): Promise<ApprovalRecord> {
+    this.requireCoreApprovals();
+    const payload = await this.#transport.request({
+      method: "POST",
+      path: `${corePath("approvals", id)}/${action}`,
+      json: note ? { note } : {},
+      timeout: options.timeout,
+      signal: options.signal,
+      retryable: false,
+      auth: "admin",
+    });
+    return this.normalizeApproval(asRecord(payload).approval ?? payload);
+  }
 
-  extract = {
-    pdf: (file: FileInput, schemaId: string, options?: { spaceId?: string; isAgentMode?: boolean }) =>
-      this.upload("pdf-json", file, schemaId, {
-        ...options,
-        defaultName: "document.pdf",
-        contentType: "application/pdf",
-      }),
-    excel: (file: FileInput, schemaId: string, options?: { spaceId?: string; isAgentMode?: boolean }) =>
-      this.upload("excel-json", file, schemaId, {
-        ...options,
-        defaultName: "workbook.xlsx",
-        contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-      }),
-    document: (file: FileInput, schemaId: string, options?: { spaceId?: string; isAgentMode?: boolean }) =>
-      this.upload("doc-json", file, schemaId, {
-        ...options,
-        defaultName: "document.docx",
-        contentType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-      }),
-    image: (file: FileInput, schemaId: string, options?: { spaceId?: string; isAgentMode?: boolean }) =>
-      this.upload("img-json", file, schemaId, {
-        ...options,
-        defaultName: "image.jpg",
-        contentType: "image/jpeg",
-      }),
-    audio: (file: FileInput, schemaId: string, options?: { spaceId?: string; isAgentMode?: boolean }) =>
-      this.upload("audio-json", file, schemaId, {
-        ...options,
-        defaultName: "audio.mp3",
-        contentType: "audio/mpeg",
-      }),
-    text: async (
-      content: string,
-      schemaId: string,
-      options?: { spaceId?: string; isAgentMode?: boolean },
-    ) => {
-      const form = new FormData();
-      form.set("content", content);
-      form.set("schema_id", schemaId);
-      if (options?.spaceId) form.set("space_id", options.spaceId);
-      const url = options?.isAgentMode ? `${this.origin}/agent/txt-json` : `${this.baseUrl}/txt-json`;
-      return (await this.request("POST", url, { form })) as JsonRecord;
-    },
-    jsonToExcel: async (input: { schemaId: string; data?: JsonRecord | JsonRecord[]; records?: JsonRecord[] }) => {
-      const body: JsonRecord = { schema_id: input.schemaId };
-      if (input.data != null) body.data = Array.isArray(input.data) ? input.data : [input.data];
-      if (input.records != null) body.records = input.records;
-      return (await this.request("POST", `${this.baseUrl}/json-excel`, {
-        json: body,
-        expectJson: false,
-      })) as Uint8Array;
-    },
-  };
+  private normalizeApproval(value: unknown): ApprovalRecord {
+    const row = asRecord(value);
+    return {
+      id: String(row.id ?? ""),
+      status: String(row.status ?? ""),
+      operation: typeof row.operation === "string" ? row.operation : null,
+      table: typeof row.table === "string" ? row.table : null,
+      reason: typeof row.reason === "string" ? row.reason : null,
+      rows: typeof row.rows === "number" ? row.rows : null,
+      sql: typeof row.sql === "string" ? row.sql : null,
+      raw: value,
+    };
+  }
 
-  context = {
-    get: (documentId: string) =>
-      this.request("GET", `${this.origin}/get-document/${documentId}`) as Promise<JsonRecord>,
-    ask: (documentId: string, questions: QuestionInput[]) =>
-      this.request("POST", `${this.origin}/document-context/${documentId}`, {
-        json: { questions: validateQuestions(questions) },
-      }) as Promise<JsonRecord>,
-    delete: (documentId: string) =>
-      this.request("DELETE", `${this.origin}/delete-document/${documentId}`) as Promise<JsonRecord>,
-    replace: (documentId: string, newContentDocumentId: string) =>
-      this.request("POST", `${this.origin}/replace-document`, {
-        json: { document_id: documentId, new_content_document_id: newContentDocumentId },
-      }) as Promise<JsonRecord>,
-  };
+  private async rollbackGet(rollbackId: string, options: RollbackGetOptions): Promise<RollbackGetResult> {
+    const id = rollbackId.trim();
+    if (!id) throw new ClaixConfigError("rollbackId is required.");
+    const includeSql = options.includeSql !== false;
+    const path = this.mode === "cloud" ? cloudPath(this.#config, "get", id) : corePath("get", id);
+    const query = includeSql ? "" : "?include_sql=0";
+    const payload = await this.#transport.request({
+      method: "GET",
+      path: `${path}${query}`,
+      timeout: options.timeout,
+      signal: options.signal,
+      retryable: true,
+      auth: "agent",
+    });
+    const body = asRecord(payload);
+    return {
+      id: String(body.id ?? id),
+      decisionId: String(body.decision_id ?? id),
+      status: String(body.status ?? ""),
+      table: typeof body.table === "string" ? body.table : null,
+      operation: typeof body.operation === "string" ? body.operation : null,
+      rowCount: typeof body.row_count === "number" ? body.row_count : 0,
+      expectedRowCount: typeof body.expected_row_count === "number" ? body.expected_row_count : null,
+      createdAt: typeof body.created_at === "string" ? body.created_at : null,
+      expiresAt: typeof body.expires_at === "string" ? body.expires_at : null,
+      appliedAt: typeof body.applied_at === "string" ? body.applied_at : null,
+      sqlAvailable: body.sql_available === true || typeof body.sql === "string",
+      sql: typeof body.sql === "string" ? body.sql : null,
+      allowApply: typeof body.allow_apply === "boolean" ? body.allow_apply : null,
+      scope: typeof body.scope === "string" ? body.scope : null,
+      raw: payload,
+    };
+  }
 
-  spaces = {
-    create: (name: string) =>
-      this.request("POST", `${this.origin}/create-space`, { json: { name } }) as Promise<JsonRecord>,
-    add: (documentId: string, spaceId: string) =>
-      this.request("POST", `${this.origin}/add-space`, {
-        json: { document_id: documentId, space_id: spaceId },
-      }) as Promise<JsonRecord>,
-    ask: (spaceId: string, questions: QuestionInput[]) =>
-      this.request("POST", `${this.origin}/space-context/${spaceId}`, {
-        json: { questions: validateQuestions(questions) },
-      }) as Promise<JsonRecord>,
-    removeDocument: (documentId: string) =>
-      this.request(
-        "DELETE",
-        `${this.origin}/remove-document-from-space/${documentId}`,
-      ) as Promise<JsonRecord>,
-    delete: (spaceId: string) =>
-      this.request("DELETE", `${this.origin}/delete-space/${spaceId}`) as Promise<JsonRecord>,
-  };
+  private async rollbackVerify(rollbackId: string, options: RequestOptions): Promise<RollbackVerifyResult> {
+    const id = rollbackId.trim();
+    if (!id) throw new ClaixConfigError("rollbackId is required.");
+    const path = this.mode === "cloud" ? cloudPath(this.#config, "verify", id) : corePath("verify", id);
+    const payload = await this.#transport.request({
+      method: "POST",
+      path,
+      json: {},
+      timeout: options.timeout,
+      signal: options.signal,
+      retryable: true,
+      auth: "agent",
+    });
+    const body = asRecord(payload);
+    const status = String(body.status ?? "");
+    return {
+      id: String(body.id ?? id),
+      decisionId: String(body.decision_id ?? id),
+      status,
+      canRevert: status === "ready_to_revert",
+      driftedPks: flattenDriftedPks(body.drifted),
+      rows: typeof body.rows === "number" ? body.rows : 0,
+      table: typeof body.table === "string" ? body.table : null,
+      scope: typeof body.scope === "string" ? body.scope : null,
+      raw: payload,
+    };
+  }
 
-  schemas = {
-    list: () => this.request("GET", `${this.baseUrl}/schemas`) as Promise<JsonRecord>,
-    get: (schemaId: string) =>
-      this.request("GET", `${this.baseUrl}/get-schema/${schemaId}`) as Promise<JsonRecord>,
-    create: (body: SchemaBody) =>
-      this.request("POST", `${this.baseUrl}/create-schema`, {
-        json: schemaPayload(body),
-      }) as Promise<JsonRecord>,
-    update: (schemaId: string, body: SchemaBody) =>
-      this.request("PUT", `${this.baseUrl}/update-schema/${schemaId}`, {
-        json: schemaPayload(body),
-      }) as Promise<JsonRecord>,
-    delete: (schemaId: string) =>
-      this.request("POST", `${this.baseUrl}/delete-schema`, {
-        json: { schema_id: schemaId },
-      }) as Promise<JsonRecord>,
-  };
+  private async rollbackApply(
+    rollbackId: string,
+    options: RequestOptions & { tenantId?: string | number; tenantVars?: GuardCheckInput["tenantVars"]; actorId?: string },
+  ): Promise<RollbackApplyResult> {
+    const id = rollbackId.trim();
+    if (!id) throw new ClaixConfigError("rollbackId is required.");
+    const path = this.mode === "cloud" ? cloudPath(this.#config, "apply", id) : corePath("apply", id);
+    const payload = await this.#transport.request({
+      method: "POST",
+      path,
+      json: {},
+      headers: tenantHeaders(options),
+      timeout: options.timeout,
+      signal: options.signal,
+      retryable: false,
+      auth: this.mode === "core" ? "admin" : "agent",
+    });
+    const body = asRecord(payload);
+    return {
+      ok: true,
+      decisionId: String(body.decision_id ?? id),
+      id: String(body.id ?? id),
+      status: "applied",
+      rows: typeof body.rows === "number" ? body.rows : 0,
+      raw: payload,
+    };
+  }
+
+  private async rollbackCapabilities(options: RequestOptions): Promise<RollbackCapabilities> {
+    if (this.mode !== "cloud") {
+      throw new ClaixConfigError("rollback.capabilities() is a Claix Cloud route (GET /rollback/capabilities). On claix-core read GET /status.");
+    }
+    const payload = await this.#transport.request({
+      method: "GET",
+      path: cloudPath(this.#config, "capabilities"),
+      timeout: options.timeout,
+      signal: options.signal,
+      retryable: true,
+      auth: "agent",
+    });
+    const body = asRecord(payload);
+    return {
+      allowApply: body.allow_apply === true,
+      executeOnAllow: body.execute_on_allow === true,
+      raw: payload,
+    };
+  }
 }
 
-export type { SchemaType };
+export { ClaixClient as Claix };

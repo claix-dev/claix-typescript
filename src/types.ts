@@ -1,65 +1,184 @@
-export type SchemaType =
-  | "excel-json"
-  | "json-excel"
-  | "pdf-json"
-  | "doc-json"
-  | "img-json"
-  | "txt-json"
-  | "audio-json";
-
-export type WindowTime = number | "infinity";
-
-export type FileInput =
-  | string
-  | Uint8Array
-  | Blob
-  | { filename: string; data: Uint8Array | Blob; contentType?: string };
-
-export interface SchemaBody {
-  name: string;
-  type: SchemaType;
-  schema_definition: Record<string, unknown>;
-  is_agent_mode?: boolean;
-  agent_definition?: Record<string, unknown>;
-  resumen_agent?: string;
-  window_context?: boolean;
-  window_time?: WindowTime;
-  cita_por_campo?: boolean;
-}
-
-export interface JsonRecord {
-  [key: string]: unknown;
-}
+export type JsonRecord = Record<string, unknown>;
 
 export type SqlParam = string | number | boolean | null;
 
-export interface RetrieveSuccessResponse {
-  user_ask: unknown[];
-  ia_response: unknown[];
-  log_id?: string | null;
-  [key: string]: unknown;
-}
+export type ClaixMode = "auto" | "cloud" | "core";
+export type ResolvedMode = "cloud" | "core";
 
-export interface GuardViolation {
+export type TenantVars = Record<string, string | number | Array<string | number>>;
+
+export type TenantInput = {
+  tenantId?: string | number;
+  tenantVars?: TenantVars;
+  tenantConf?: unknown;
+  actorId?: string;
+};
+
+export type RequestOptions = {
+  timeout?: number;
+  signal?: AbortSignal;
+  connectionId?: string;
+};
+
+export type RetrieveQuestion = {
+  question: string;
+  format?: string;
+};
+
+export type RetrieveInput = TenantInput & RequestOptions & {
+  agent: string;
+  route?: string;
+  variables?: Record<string, unknown>;
+  question?: string;
+  questions?: Array<string | RetrieveQuestion>;
+  format?: string;
+  explain?: boolean;
+};
+
+export type RetrieveResult<TRow = Record<string, unknown>> = {
+  rows: TRow[];
+  rowCount: number;
+  columns: string[];
+  truncated: boolean;
+  requestId: string | null;
+  traceId: string | null;
+  route: string | null;
+  answers: unknown[] | null;
+  raw: unknown;
+};
+
+export type GuardCheckInput = TenantInput & RequestOptions & {
+  sql: string;
+  params?: unknown[] | Record<string, unknown>;
+  decisionId?: string;
+  reason?: string;
+  metadata?: Record<string, unknown>;
+  agentId?: string;
+};
+
+export type GuardViolation = {
+  guardId?: string | null;
+  guardName?: string | null;
+  ruleId?: string | null;
+  ruleTitle?: string | null;
+  code?: string | null;
+  message?: string | null;
   guard_id?: string | null;
   guard_name?: string | null;
   rule_id?: string | null;
   rule_title?: string | null;
-  code?: string | null;
-  message?: string | null;
-  [key: string]: unknown;
-}
+};
 
-export interface CheckSqlResponse {
+export type GuardRollbackSummary = {
+  status: string;
+  id?: string;
+  path?: string;
+  scope?: string;
+  rows?: number;
+  rowCount?: number;
+  bytes?: number;
+  stored?: boolean;
+  pushed?: boolean;
+  expiresAt?: string | null;
+};
+
+export type GuardDecision = {
   allowed: boolean;
-  decision_id?: string | null;
-  code?: string | null;
-  reason?: string | null;
-  operation?: string | null;
-  table?: string | null;
-  affected_rows?: number | null;
-  violations?: GuardViolation[];
-  rules_checked?: number | null;
-  latency_ms?: number | null;
-  [key: string]: unknown;
-}
+  status: "allow" | "deny" | "needs_approval";
+  executed: boolean;
+  expectedRowCount: number | null;
+  affectedRowCount: number | null;
+  decisionId: string | null;
+  rollbackId: string | null;
+  code: string | null;
+  reason: string | null;
+  message: string | null;
+  operation: string | null;
+  table: string | null;
+  violations: GuardViolation[];
+  matchedRule: GuardViolation | null;
+  rollback: GuardRollbackSummary | null;
+  needsApproval: boolean;
+  requestId: string | null;
+  raw: unknown;
+};
+
+export type GuardExecuteResult<TResult = unknown> = {
+  executedBy: "claix" | "client";
+  decision: GuardDecision;
+  affectedRowCount: number | null;
+  rollbackId: string | null;
+  result: TResult | undefined;
+};
+
+export type GuardExecutor<TResult = unknown> = (
+  sql: string,
+  params: unknown[] | Record<string, unknown> | undefined,
+  decision: GuardDecision,
+) => TResult | Promise<TResult>;
+
+export type ApprovalRecord = {
+  id: string;
+  status: string;
+  operation: string | null;
+  table: string | null;
+  reason: string | null;
+  rows: number | null;
+  sql: string | null;
+  raw: unknown;
+};
+
+export type RollbackApplyResult = {
+  ok: true;
+  decisionId: string;
+  id: string;
+  status: "applied";
+  rows: number;
+  raw: unknown;
+};
+
+export type RollbackGetResult = {
+  id: string;
+  decisionId: string;
+  status: string;
+  table: string | null;
+  operation: string | null;
+  rowCount: number;
+  expectedRowCount: number | null;
+  createdAt: string | null;
+  expiresAt: string | null;
+  appliedAt: string | null;
+  sqlAvailable: boolean;
+  sql: string | null;
+  allowApply: boolean | null;
+  scope: string | null;
+  raw: unknown;
+};
+
+export type RollbackVerifyResult = {
+  id: string;
+  decisionId: string;
+  status: string;
+  canRevert: boolean;
+  driftedPks: string[];
+  rows: number;
+  table: string | null;
+  scope: string | null;
+  raw: unknown;
+};
+
+export type RollbackGetOptions = RequestOptions & {
+  includeSql?: boolean;
+};
+
+export type RollbackCapabilities = {
+  allowApply: boolean;
+  executeOnAllow: boolean;
+  raw: unknown;
+};
+
+export type HealthResult = {
+  ok: boolean;
+  version: string | null;
+  raw: unknown;
+};

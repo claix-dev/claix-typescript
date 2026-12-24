@@ -1,27 +1,48 @@
-export { ClaixClient, DEFAULT_API_BASE_URL, DEFAULT_ORIGIN } from "./client.js";
+export { Claix, ClaixClient, DEFAULT_API_BASE_URL, DEFAULT_ORIGIN } from "./client.js";
 export type { ClaixClientOptions } from "./client.js";
+export { executeGuardedWrite } from "./guarded-write.js";
+export type { GuardedWriteTx } from "./guarded-write.js";
+export { DEFAULT_CLOUD_ORIGIN, DEFAULT_CORE_ORIGIN, DEFAULT_TIMEOUT_MS, SDK_VERSION as VERSION } from "./config.js";
 export {
   ClaixAPIError,
+  ClaixApprovalDriftError,
+  ClaixApprovalRequiredError,
+  ClaixAuthError,
   ClaixAuthenticationError,
+  ClaixConfigError,
+  ClaixConflictError,
   ClaixConnectionError,
   ClaixError,
+  ClaixForbiddenError,
   ClaixNotFoundError,
+  ClaixPolicyDeniedError,
   ClaixRateLimitError,
+  ClaixRollbackDriftError,
+  ClaixRollbackStateError,
   ClaixTimeoutError,
   ClaixValidationError,
 } from "./errors.js";
-export { QUESTION_FORMATS, RETRIEVE_QUESTION_FORMATS, validateQuestions, validateRetrieveQuestions } from "./questions.js";
-export type { QuestionFormat, QuestionInput, RetrieveQuestionFormat } from "./questions.js";
 export type {
-  CheckSqlResponse,
-  FileInput,
+  ApprovalRecord,
+  ClaixMode,
+  GuardCheckInput,
+  GuardDecision,
+  GuardExecuteResult,
+  GuardExecutor,
+  GuardRollbackSummary,
   GuardViolation,
-  JsonRecord,
-  RetrieveSuccessResponse,
-  SchemaBody,
-  SchemaType,
+  HealthResult,
+  RequestOptions,
+  ResolvedMode,
+  RetrieveInput,
+  RetrieveQuestion,
+  RetrieveResult,
+  RollbackApplyResult,
+  RollbackCapabilities,
+  RollbackGetOptions,
+  RollbackGetResult,
+  RollbackVerifyResult,
   SqlParam,
-  WindowTime,
+  TenantInput,
+  TenantVars,
 } from "./types.js";
-
-export const VERSION = "1.2.0";

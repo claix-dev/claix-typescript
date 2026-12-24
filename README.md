@@ -1,138 +1,172 @@
-# Claix TypeScript SDK
+# claix-ai
 
-Official TypeScript client for [Claix](https://www.claix.dev), the security layer between your SQL database and AI agents.
+Official TypeScript SDK for [Claix](https://www.claix.dev). Claix is a deterministic transaction boundary for AI agents on SQL: **Retrieve** for tenant-scoped reads, **Guard** for writes, **Rollback** for compare-and-swap undo. The validation path does not call a model.
 
-Claix connects to your database and lets each agent retrieve only the tables and columns you allow, and run only the changes your rules allow. Your data stays where it is. You pay per use, over REST, MCP, or A2A.
-
-**Retrieve and Guard are the primary calls.** Ingest stays on the same client.
-
-| | |
-| --- | --- |
-| **Claix Retrieve** | Controlled reads from the live database. The agent asks in plain language and gets raw rows or typed answers. PostgreSQL, MySQL, and MariaDB. `client.retrieve.ask` → `POST /retrieve/{agent_name}` |
-| **Claix Guard** | Checks every `INSERT`, `UPDATE`, and `DELETE` an agent proposes. Returns allow or deny, with the reason. Claix does not run the statement. Your code does. `client.guard.check` → `POST /check-sql` |
-| **Claix Ingest** | Turns PDFs, Excel, Word, images, audio, and text into schema-validated JSON, and keeps document context and knowledge spaces. |
-
-Tools for **LangChain.js**, **CrewAI (TypeScript)**, and **LlamaIndex.TS** include Retrieve and Guard first.
-
-The TypeScript CrewAI tools target [`@crewai-ts/core`](https://www.npmjs.com/package/@crewai-ts/core). The official CrewAI Python runtime still uses [`claix-python`](https://github.com/Gaelproodoos/claix-python) (`pip install 'claix-ai[crewai]'`).
-
-- Site: https://www.claix.dev
-- Retrieve: https://www.claix.dev/documentation/call-an-agent
-- Guard: https://www.claix.dev/documentation/check-sql
-- SDK docs: https://www.claix.dev/documentation/sdks/typescript
-- Python SDK: https://github.com/Gaelproodoos/claix-python
-- OpenAPI: https://www.claix.dev/openapi.yaml
+- Docs: https://www.claix.dev/documentation/sdks/typescript
+- Package: https://www.npmjs.com/package/claix-ai
+- Python SDK: https://github.com/claix-dev/claix-python · https://www.claix.dev/documentation/sdks
 
 ## Install
 
-```bash
+```sh
 npm install claix-ai
-npm install claix-ai @langchain/core zod
-npm install claix-ai @crewai-ts/core
-npm install claix-ai llamaindex
 ```
 
-Requires **Node.js ≥ 18**. Set `CLAIX_API_KEY` or pass `apiKey` to the client.
+Node 18+ (native `fetch`). The package has no runtime dependencies.
 
-## Quickstart
+## One SDK, two targets
 
-```ts
-import { ClaixClient } from "claix-ai";
-
-const client = new ClaixClient();
-
-const answers = await client.retrieve.ask("orders-agent", [
-  { question: "How many orders are confirmed?", format: "int" },
-]);
-
-const decision = await client.guard.check(
-  "UPDATE orders SET discount = $1 WHERE id = $2",
-  { params: [0.35, 90421] },
-);
-
-console.log(answers.ia_response, decision.allowed, decision.reason);
-```
-
-Retrieve formats: `string`, `int`, `boolean`, `timestamp`, `timestamptz`, `timestampz`, `date`, `json`, `array`, `array:string`, `array:int`. A plain string is sent as `format: "string"`. Up to 5 questions, 400 characters each.
-
-Guard answers allow or deny. A denial is still HTTP 200. Pass `connectionId` only when the account has more than one active connection. Claix does not execute the statement.
-
-Document and knowledge-space questions stay `string | int | boolean | timestamp | array`.
+The same client talks to self-hosted [`claix-core`](https://github.com/claix-dev/claix-core) and to Claix Cloud. Switching is constructor options or environment variables.
 
 ```ts
-const result = await client.extract.pdf("invoice.pdf", "3c7a9f21-4b8e-4d1a-9c6f-2e0d8a5b7c4f");
-const stored = await client.context.ask(result.document_id as string, [
-  { question: "What is the total?", format: "int" },
-]);
-```
+import { Claix } from "claix-ai";
 
-## LangChain.js
+// Self-hosted Core (`npx @claix-dev/core serve`)
+const core = new Claix({
+  baseUrl: process.env.CLAIX_BASE_URL ?? "http://127.0.0.1:8787",
+  apiKey: process.env.CLAIX_API_KEY,
+  adminKey: process.env.CLAIX_ADMIN_KEY, // Core apply + approvals; falls back to apiKey
+});
 
-```ts
-import { ClaixClient } from "claix-ai";
-import { createClaixLangChainTools } from "claix-ai/langchain";
-
-const client = new ClaixClient();
-const tools = await createClaixLangChainTools(client);
-```
-
-Tools: `claix_retrieve`, `claix_guard`, `claix_extract`, `claix_document_context`, `claix_space_context`, `claix_add_to_space`, `claix_remove_from_space`, `claix_replace_document`.
-
-## CrewAI (TypeScript)
-
-```ts
-import { Agent } from "@crewai-ts/core";
-import { ClaixClient } from "claix-ai";
-import { createClaixCrewTools } from "claix-ai/crewai";
-
-const tools = await createClaixCrewTools(new ClaixClient());
-const analyst = new Agent({
-  role: "Database operator",
-  goal: "Read orders through Retrieve and check every write with Guard",
-  backstory: "You never run a write that Claix denied.",
-  tools,
+// Managed Cloud (default when baseUrl is omitted)
+const cloud = new Claix({
+  apiKey: process.env.CLAIX_API_KEY,
+  connectionId: process.env.CLAIX_CONNECTION_ID,
 });
 ```
 
-Tools: `claix_retrieve`, `claix_guard`, `claix_document`, `claix_knowledge_space`, `claix_add_to_space`, `claix_remove_from_space`, `claix_replace_document`.
+`mode` defaults to `"auto"`: Cloud when `baseUrl` is missing or points at `claix.dev` / `*.supabase.co` / `/functions/v1`; Core for loopback and other hosts. Pass `mode: "cloud"` or `mode: "core"` to force the adapter behind a reverse proxy.
 
-## LlamaIndex.TS
+`claix serve` always requires `CLAIX_API_KEY` (at least 16 characters). On Core, `GET /rollback/:id` and `POST /rollback/:id/verify` accept `CLAIX_API_KEY` or `CLAIX_ADMIN_KEY`. `POST /rollback/:id/apply` and `/approvals*` use `adminKey`, and fall back to `apiKey` when the two keys are the same.
+
+## 1. Tenant-scoped reads (`retrieve`)
+
+HTTP Retrieve is `POST /retrieve/{agent}`. The agent name and the tenant identity come from your authenticated backend session. Never take `tenantId` from a tool argument the model filled in.
+
+On **claix-core**, a fixed route runs with no model:
 
 ```ts
-import { ClaixClient } from "claix-ai";
-import { createClaixLlamaIndexTools } from "claix-ai/llamaindex";
-
-const tools = await createClaixLlamaIndexTools(new ClaixClient());
+const result = await core.retrieve({
+  agent: "acme-portal",
+  route: "order-status",
+  variables: { order_id: 101 },
+  tenantId: session.tenantId,
+});
+console.log(result.rows, result.rowCount, result.truncated);
 ```
 
-Tools start with `ask_retrieve_agent` and `check_sql`.
+On **Claix Cloud**, Retrieve currently accepts `questions` (the hosted function plans SQL inside the allow-listed routes):
 
-## SDK map
+```ts
+const result = await cloud.retrieve({
+  agent: "acme-portal",
+  questions: [{ question: "pending orders for this account" }],
+  tenantId: session.tenantId,
+});
+```
 
-| SDK method | HTTP |
+The SDK sends tenant identity as `x-claix-tenant-vars` and, on Retrieve, also as body `tenant_vars`. Core direct-route responses include `rows` and `truncated`. Cloud question responses keep `ia_response` on `result.answers` and flatten any `rows` they contain.
+
+`retrieve.ask(agent, questions)` remains as a compatibility alias.
+
+## 2. Guarded writes (`guard.execute` and `guard.check`)
+
+`POST /check-sql` is deterministic. A deny is still HTTP 200: read `allowed` / `status`. `guard.check()` returns that decision. `guard.execute()` throws `ClaixPolicyDeniedError`.
+
+When the matching Guard has `execute_on_allow: true`, Claix runs the DML itself and returns `executed: true`. The SDK then **does not** call your local executor.
+
+```ts
+const outcome = await core.guard.execute({
+  sql: "UPDATE orders SET status = $1, notes = $2 WHERE id = $3",
+  params: ["cancelled", "cancelled_by_agent", 101],
+  tenantId: session.tenantId,
+  actorId: session.userId,
+});
+// outcome.executedBy === "claix"
+// outcome.rollbackId is the CAS artifact id
+```
+
+Check-only (`executed: false`) is the default. Pass your own driver:
+
+```ts
+const outcome = await core.guard.execute({
+  sql: "INSERT INTO orders (id, tenant_id, status) VALUES ($1, $2, $3)",
+  params: [106, session.tenantId, "pending"],
+  tenantId: session.tenantId,
+  executor: (sql, params) => db.query(sql, params as unknown[]),
+});
+```
+
+If the rule is check-only and you omit `executor`, the SDK throws `ClaixConfigError`.
+
+## 3. Human-in-the-loop (`needs_approval`)
+
+```ts
+import { ClaixApprovalRequiredError } from "claix-ai";
+
+try {
+  await core.guard.execute({
+    sql: "UPDATE orders SET notes = $1 WHERE id = $2",
+    params: ["needs_human", 104],
+    tenantId: session.tenantId,
+    actorId: session.userId,
+  });
+} catch (error) {
+  if (error instanceof ClaixApprovalRequiredError) {
+    await notifySlack(error.decisionId);
+  }
+}
+```
+
+On Core, an operator approves with `CLAIX_ADMIN_KEY`:
+
+```ts
+await core.approvals.approve(decisionId, "reviewed");
+await core.guard.execute({
+  sql: "UPDATE orders SET notes = $1 WHERE id = $2",
+  params: ["needs_human", 104],
+  tenantId: session.tenantId,
+  actorId: session.userId,
+  decisionId,
+});
+```
+
+On Cloud, a person approves in Slack or the dashboard. The agent then redeems the same `decision_id` with `guard.redeem()` / `guard.check({ decisionId })`. If the rows moved while you waited, Guard denies with `approval_state_drift` and `guard.execute()` throws `ClaixApprovalDriftError`.
+
+## 4. Compare-and-swap rollback
+
+Inspect the artifact, verify the live rows READ ONLY, then apply in one call when `allow_apply` is on.
+
+```ts
+const shown = await core.rollback.get(rollbackId);
+const verified = await core.rollback.verify(rollbackId);
+
+if (verified.status === "drifted") {
+  // A human edited the row. driftedPks is readable, e.g. ["101"]
+  console.log(verified.driftedPks);
+} else if (verified.canRevert) {
+  await core.rollback.apply(rollbackId);
+}
+```
+
+`rollback.get()` maps to `GET /rollback/{id}`. `rollback.verify()` maps to `POST /rollback/{id}/verify`. `rollback.apply()` maps to `POST /rollback/{id}/apply` and verifies again before it writes.
+
+## Errors, timeouts, retries
+
+| Class | When |
 | --- | --- |
-| `client.retrieve.ask(agentName, questions)` | `POST /retrieve/{agent_name}` |
-| `client.guard.check(sql, { params, connectionId })` | `POST /check-sql` |
-| `client.extract.pdf(file, schemaId, { spaceId, isAgentMode })` | `POST /api/pdf-json` or `POST /agent/pdf-json` |
-| `client.extract.excel(...)` | `POST /api/excel-json` or `POST /agent/excel-json` |
-| `client.extract.document(...)` | `POST /api/doc-json` or `POST /agent/doc-json` |
-| `client.extract.image(...)` | `POST /api/img-json` or `POST /agent/img-json` |
-| `client.extract.audio(...)` | `POST /api/audio-json` or `POST /agent/audio-json` |
-| `client.extract.text(content, schemaId, ...)` | `POST /api/txt-json` or `POST /agent/txt-json` |
-| `client.extract.jsonToExcel({ schemaId, data })` | `POST /api/json-excel` |
-| `client.context.get(documentId)` | `GET /get-document/{id}` |
-| `client.context.ask(documentId, questions)` | `POST /document-context/{id}` |
-| `client.context.delete(documentId)` | `DELETE /delete-document/{id}` |
-| `client.context.replace(documentId, newContentDocumentId)` | `POST /replace-document` |
-| `client.spaces.create(name)` | `POST /create-space` |
-| `client.spaces.add(documentId, spaceId)` | `POST /add-space` |
-| `client.spaces.ask(spaceId, questions)` | `POST /space-context/{id}` |
-| `client.spaces.removeDocument(documentId)` | `DELETE /remove-document-from-space/{id}` |
-| `client.spaces.delete(spaceId)` | `DELETE /delete-space/{id}` |
-| `client.schemas.list()` | `GET /api/schemas` |
-| `client.schemas.get(schemaId)` | `GET /api/get-schema/{schemaId}` |
-| `client.schemas.create(body)` | `POST /api/create-schema` |
-| `client.schemas.update(schemaId, body)` | `PUT /api/update-schema/{schemaId}` |
-| `client.schemas.delete(schemaId)` | `POST /api/delete-schema` |
+| `ClaixConfigError` | Missing key, check-only write without executor, unsupported mode call |
+| `ClaixAuthError` | 401 / credential 403 |
+| `ClaixPolicyDeniedError` | Guard deny, `rollback_apply_disabled` |
+| `ClaixApprovalRequiredError` | `needs_approval` (`error.decisionId`) |
+| `ClaixApprovalDriftError` | `approval_state_drift` |
+| `ClaixRollbackDriftError` | apply 409 `rollback_drifted` (`error.driftedPks`) |
+| `ClaixConflictError` | other 409 rollback / approval races |
+| `ClaixRateLimitError` | 429 |
+| `ClaixTimeoutError` / `ClaixConnectionError` | abort or transport failure |
 
-Auth header: `x-api-key`. Retrieve and Guard use the site origin (`https://claix.dev`). Ingest uploads use `https://claix.dev/api`. Default timeout 120s, with retries on 429/502/503/504.
+Default timeout is 15 seconds. Pass `timeout` or `signal` per call. `maxRetries` defaults to `0`. Optional retries apply only to READ ONLY calls (`retrieve`, `health`, `status`, `rollback.get`, `rollback.verify`, Cloud `rollback.capabilities`). `guard.check`, `guard.execute`, approval redeem, and `rollback.apply` are never retried automatically: an `execute_on_allow` write may already have committed.
+
+Engines: PostgreSQL, MySQL, MariaDB, SQL Server, SQLite.
+
+Pure MCP clients can also run `npx @claix-dev/core mcp`. See `examples/` for Vercel AI SDK and OpenAI tool wiring.
