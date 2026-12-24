@@ -27,6 +27,7 @@ export type {
   ClaixMode,
   GuardCheckInput,
   GuardDecision,
+  GuardPlanSummary,
   GuardExecuteResult,
   GuardExecutor,
   GuardRollbackSummary,

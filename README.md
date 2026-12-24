@@ -21,7 +21,7 @@ This SDK is the typed TypeScript surface for that product. The same client talks
 
 | Surface | Role |
 | --- | --- |
-| **Guard** | Deterministic SQL firewall. A write is `allow`, `deny`, or `needs_approval`. By default Claix does not run the statement. With `execute_on_allow`, Claix runs the allowed write and returns `executed: true`. |
+| **Guard** | Deterministic SQL firewall. A write is `allow`, `deny`, or `needs_approval`. By default Claix does not run the statement. With `execute_on_allow`, Claix runs the allowed write and returns `executed: true`. Optional `plan_guard` can deny `full_table_scan_blocked`, `estimated_rows_exceeded`, `plan_cost_exceeded`, and `unindexed_foreign_key_blocked`, and returns `planSummary`. |
 | **Rollback** | Built into Guard. Claix stores a read-only pre-image and inverse SQL. You can inspect it, verify the live rows READ ONLY, and apply the undo when `allow_apply` is on. |
 | **Retrieve** | Scoped reads. The agent asks through a named agent. Tenant identity comes from your backend session, never from a model-filled tool argument. |
 

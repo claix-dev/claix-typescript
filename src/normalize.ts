@@ -1,4 +1,4 @@
-import type { GuardDecision, GuardRollbackSummary, GuardViolation, RetrieveResult } from "./types.js";
+import type { GuardDecision, GuardPlanSummary, GuardRollbackSummary, GuardViolation, RetrieveResult } from "./types.js";
 
 function asRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -145,6 +145,19 @@ export function normalizeDecision(payload: unknown): GuardDecision {
     rollback,
     needsApproval,
     requestId: asString(body.decision_id),
+    planSummary: normalizePlanSummary(body.plan_summary),
     raw: payload,
+  };
+}
+
+function normalizePlanSummary(value: unknown): GuardPlanSummary | null {
+  const row = asRecord(value);
+  const scanType = asString(row.scan_type);
+  if (!scanType) return null;
+  return {
+    scanType,
+    indexUsed: asString(row.index_used),
+    estimatedRows: asNumber(row.estimated_rows),
+    totalCost: asNumber(row.total_cost),
   };
 }

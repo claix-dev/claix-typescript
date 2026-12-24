@@ -83,6 +83,13 @@ export type GuardRollbackSummary = {
   expiresAt?: string | null;
 };
 
+export type GuardPlanSummary = {
+  scanType: string;
+  indexUsed: string | null;
+  estimatedRows: number | null;
+  totalCost: number | null;
+};
+
 export type GuardDecision = {
   allowed: boolean;
   status: "allow" | "deny" | "needs_approval";
@@ -101,6 +108,7 @@ export type GuardDecision = {
   rollback: GuardRollbackSummary | null;
   needsApproval: boolean;
   requestId: string | null;
+  planSummary: GuardPlanSummary | null;
   raw: unknown;
 };
 
