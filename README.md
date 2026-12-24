@@ -1,10 +1,31 @@
-# claix-ai
+<p align="center">
+  <img src="https://raw.githubusercontent.com/claix-dev/claix-typescript/main/assets/claix-typescript-sdk.png" alt="Claix TypeScript SDK" width="100%" />
+</p>
 
-Official TypeScript SDK for [Claix](https://www.claix.dev). Claix is a deterministic transaction boundary for AI agents on SQL: **Retrieve** for tenant-scoped reads, **Guard** for writes, **Rollback** for compare-and-swap undo. The validation path does not call a model.
+# Claix TypeScript SDK
+
+Official TypeScript client for [Claix](https://www.claix.dev).
+
+Claix sits between your SQL database and AI agents. **Guard** checks every write before it runs. **Rollback** captures a compare-and-swap undo for an allowed write. **Retrieve** returns tenant-scoped rows from allow-listed tables and columns. The check path is deterministic and does not call a model.
+
+This SDK is the typed TypeScript surface for that product. The same client talks to [Claix Cloud](https://www.claix.dev) and to self-hosted [Claix Core](https://github.com/claix-dev/claix-core).
 
 - Docs: https://www.claix.dev/documentation/sdks/typescript
+- Guard: https://www.claix.dev/guard
+- Rollback: https://www.claix.dev/rollback
+- Retrieve: https://www.claix.dev/documentation/call-an-agent
 - Package: https://www.npmjs.com/package/claix-ai
-- Python SDK: https://github.com/claix-dev/claix-python · https://www.claix.dev/documentation/sdks
+- Python SDK: https://github.com/claix-dev/claix-python
+
+## What Claix does
+
+| Surface | Role |
+| --- | --- |
+| **Guard** | Deterministic SQL firewall. A write is `allow`, `deny`, or `needs_approval`. By default Claix does not run the statement. With `execute_on_allow`, Claix runs the allowed write and returns `executed: true`. |
+| **Rollback** | Built into Guard. Claix stores a read-only pre-image and inverse SQL. You can inspect it, verify the live rows READ ONLY, and apply the undo when `allow_apply` is on. |
+| **Retrieve** | Scoped reads. The agent asks through a named agent. Tenant identity comes from your backend session, never from a model-filled tool argument. |
+
+Engines: PostgreSQL, MySQL, MariaDB, SQL Server, SQLite. Claix connects read-only by default. Write grants are optional and listed at https://www.claix.dev/permissions.
 
 ## Install
 
@@ -12,11 +33,13 @@ Official TypeScript SDK for [Claix](https://www.claix.dev). Claix is a determini
 npm install claix-ai
 ```
 
+The published package name is `claix-ai`. Import `{ Claix }` or `{ ClaixClient }`.
+
 Node 18+ (native `fetch`). The package has no runtime dependencies.
 
 ## One SDK, two targets
 
-The same client talks to self-hosted [`claix-core`](https://github.com/claix-dev/claix-core) and to Claix Cloud. Switching is constructor options or environment variables.
+The same client talks to self-hosted Claix Core and to Claix Cloud. Switching is constructor options or environment variables.
 
 ```ts
 import { Claix } from "claix-ai";
@@ -28,7 +51,7 @@ const core = new Claix({
   adminKey: process.env.CLAIX_ADMIN_KEY, // Core apply + approvals; falls back to apiKey
 });
 
-// Managed Cloud (default when baseUrl is omitted)
+// Claix Cloud (default when baseUrl is omitted)
 const cloud = new Claix({
   apiKey: process.env.CLAIX_API_KEY,
   connectionId: process.env.CLAIX_CONNECTION_ID,
@@ -39,11 +62,11 @@ const cloud = new Claix({
 
 `claix serve` always requires `CLAIX_API_KEY` (at least 16 characters). On Core, `GET /rollback/:id` and `POST /rollback/:id/verify` accept `CLAIX_API_KEY` or `CLAIX_ADMIN_KEY`. `POST /rollback/:id/apply` and `/approvals*` use `adminKey`, and fall back to `apiKey` when the two keys are the same.
 
-## 1. Tenant-scoped reads (`retrieve`)
+## 1. Retrieve — tenant-scoped reads
 
 HTTP Retrieve is `POST /retrieve/{agent}`. The agent name and the tenant identity come from your authenticated backend session. Never take `tenantId` from a tool argument the model filled in.
 
-On **claix-core**, a fixed route runs with no model:
+On **Claix Core**, a fixed route runs with no model:
 
 ```ts
 const result = await core.retrieve({
@@ -69,7 +92,7 @@ The SDK sends tenant identity as `x-claix-tenant-vars` and, on Retrieve, also as
 
 `retrieve.ask(agent, questions)` remains as a compatibility alias.
 
-## 2. Guarded writes (`guard.execute` and `guard.check`)
+## 2. Guard — writes
 
 `POST /check-sql` is deterministic. A deny is still HTTP 200: read `allowed` / `status`. `guard.check()` returns that decision. `guard.execute()` throws `ClaixPolicyDeniedError`.
 
@@ -99,7 +122,7 @@ const outcome = await core.guard.execute({
 
 If the rule is check-only and you omit `executor`, the SDK throws `ClaixConfigError`.
 
-## 3. Human-in-the-loop (`needs_approval`)
+## 3. Approvals
 
 ```ts
 import { ClaixApprovalRequiredError } from "claix-ai";
@@ -133,7 +156,7 @@ await core.guard.execute({
 
 On Cloud, a person approves in Slack or the dashboard. The agent then redeems the same `decision_id` with `guard.redeem()` / `guard.check({ decisionId })`. If the rows moved while you waited, Guard denies with `approval_state_drift` and `guard.execute()` throws `ClaixApprovalDriftError`.
 
-## 4. Compare-and-swap rollback
+## 4. Rollback — compare-and-swap undo
 
 Inspect the artifact, verify the live rows READ ONLY, then apply in one call when `allow_apply` is on.
 
@@ -166,7 +189,5 @@ if (verified.status === "drifted") {
 | `ClaixTimeoutError` / `ClaixConnectionError` | abort or transport failure |
 
 Default timeout is 15 seconds. Pass `timeout` or `signal` per call. `maxRetries` defaults to `0`. Optional retries apply only to READ ONLY calls (`retrieve`, `health`, `status`, `rollback.get`, `rollback.verify`, Cloud `rollback.capabilities`). `guard.check`, `guard.execute`, approval redeem, and `rollback.apply` are never retried automatically: an `execute_on_allow` write may already have committed.
-
-Engines: PostgreSQL, MySQL, MariaDB, SQL Server, SQLite.
 
 Pure MCP clients can also run `npx @claix-dev/core mcp`. See `examples/` for Vercel AI SDK and OpenAI tool wiring.

@@ -1,7 +1,7 @@
 {
   "name": "claix-ai",
   "version": "2.0.0",
-  "description": "Official TypeScript SDK for Claix: tenant-scoped Retrieve, Guard (check, execute_on_allow, approvals) and CAS Rollback against Claix Cloud or self-hosted claix-core.",
+  "description": "Official Claix TypeScript SDK: Guard, CAS Rollback, and tenant-scoped Retrieve against Claix Cloud or self-hosted Claix Core.",
   "type": "module",
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",
@@ -15,6 +15,7 @@
   },
   "files": [
     "dist",
+    "assets",
     "README.md",
     "LICENSE"
   ],
