@@ -44,6 +44,7 @@ export type RetrieveResult<TRow = Record<string, unknown>> = {
   traceId: string | null;
   route: string | null;
   answers: unknown[] | null;
+  maskedColumns?: string[];
   raw: unknown;
 };
 

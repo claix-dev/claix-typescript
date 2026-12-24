@@ -51,6 +51,8 @@ export function normalizeRetrieve<TRow = Record<string, unknown>>(payload: unkno
     rows = collected;
   }
 
+  const maskedColumns = maskedColumnsOf(body);
+
   return {
     rows: rows as TRow[],
     rowCount: rows.length,
@@ -60,8 +62,27 @@ export function normalizeRetrieve<TRow = Record<string, unknown>>(payload: unkno
     traceId: requestId,
     route: asString(body.route),
     answers,
+    ...(maskedColumns ? { maskedColumns } : {}),
     raw: payload,
   };
+}
+
+function maskedColumnsOf(body: Record<string, unknown>): string[] | undefined {
+  const direct = stringList(body.masked_columns);
+  if (direct) return direct;
+  if (!Array.isArray(body.ia_response)) return undefined;
+  const found = new Set<string>();
+  for (const item of body.ia_response) {
+    const record = asRecord(item);
+    for (const name of stringList(record.masked_columns) ?? []) found.add(name);
+  }
+  return found.size > 0 ? [...found].sort((left, right) => left.localeCompare(right)) : undefined;
+}
+
+function stringList(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const names = value.filter((item): item is string => typeof item === "string" && item.length > 0);
+  return names.length > 0 ? names : undefined;
 }
 
 function normalizeViolation(value: unknown): GuardViolation {
