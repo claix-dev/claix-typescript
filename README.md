@@ -15,6 +15,7 @@ This SDK is the typed TypeScript surface for that product. The same client talks
 - Rollback: https://www.claix.dev/rollback
 - Retrieve: https://www.claix.dev/documentation/call-an-agent
 - Package: https://www.npmjs.com/package/claix-ai
+- Current release: `claix-ai@2.1.0`
 - Python SDK: https://github.com/claix-dev/claix-python
 
 ## What Claix does
@@ -30,10 +31,10 @@ Engines: PostgreSQL, MySQL, MariaDB, SQL Server, SQLite. Claix connects read-onl
 ## Install
 
 ```sh
-npm install claix-ai
+npm install claix-ai@2.1.0
 ```
 
-The published package name is `claix-ai`. Import `{ Claix }` or `{ ClaixClient }`.
+The published package name is `claix-ai`. Import `{ Claix }` or `{ ClaixClient }`. Version `2.1.0` adds SQL PII masking, `plan_guard`, `guard.preview()`, structured `changesPreview`, and the rollback frontier (`get` / `verify` / `apply`, invariants, `max_age`).
 
 Node 18+ (native `fetch`). The package has no runtime dependencies.
 
