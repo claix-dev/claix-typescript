@@ -4,7 +4,7 @@ import type { ClaixMode, ResolvedMode } from "./types.js";
 export const DEFAULT_CLOUD_ORIGIN = "https://www.claix.dev";
 export const DEFAULT_CORE_ORIGIN = "http://127.0.0.1:8787";
 export const DEFAULT_TIMEOUT_MS = 15_000;
-export const SDK_VERSION = "2.0.0";
+export const SDK_VERSION = "2.1.0";
 export const USER_AGENT = `claix-typescript/${SDK_VERSION}`;
 
 export type ResolvedConfig = {
