@@ -1,6 +1,7 @@
 import {
   ClaixAPIError,
   ClaixAuthError,
+  ClaixConfigError,
   ClaixConflictError,
   ClaixConnectionError,
   ClaixError,
@@ -9,10 +10,13 @@ import {
   ClaixPolicyDeniedError,
   ClaixRateLimitError,
   ClaixRollbackDriftError,
+  ClaixRollbackExpiredError,
+  ClaixRollbackInvariantDriftError,
   ClaixRollbackStateError,
   ClaixTimeoutError,
   ClaixValidationError,
   flattenDriftedPks,
+  normalizeFailedInvariants,
   redactSecrets,
 } from "./errors.js";
 import { USER_AGENT, type ResolvedConfig } from "./config.js";
@@ -82,8 +86,22 @@ export function raiseForStatus(status: number, payload: unknown, headers?: Heade
   }
   if (status === 404) throw new ClaixNotFoundError(message, options);
   if (status === 409) {
+    const body = asRecord(payload);
+    if (code === "rollback_invariant_drifted") {
+      throw new ClaixRollbackInvariantDriftError(message, {
+        ...options,
+        driftedPks: flattenDriftedPks(body.drifted),
+        failedInvariants: normalizeFailedInvariants(body.failed_invariants),
+      });
+    }
+    if (code === "rollback_expired") {
+      throw new ClaixRollbackExpiredError(message, {
+        ...options,
+        expiresAt: typeof body.expires_at === "string" ? body.expires_at : null,
+      });
+    }
     if (code === "rollback_drifted") {
-      throw new ClaixRollbackDriftError(message, { ...options, driftedPks: flattenDriftedPks(asRecord(payload).drifted) });
+      throw new ClaixRollbackDriftError(message, { ...options, driftedPks: flattenDriftedPks(body.drifted) });
     }
     throw new ClaixRollbackStateError(message, options);
   }
@@ -91,6 +109,9 @@ export function raiseForStatus(status: number, payload: unknown, headers?: Heade
     const header = headers?.get("Retry-After");
     const retryAfter = header ? Number(header) : undefined;
     throw new ClaixRateLimitError(message, { ...options, retryAfter: Number.isFinite(retryAfter) ? retryAfter : undefined });
+  }
+  if (status === 400 && (code === "dry_run_decision_conflict" || code === "invalid_dry_run")) {
+    throw new ClaixConfigError(message, options);
   }
   if ([400, 402, 405, 410, 413, 422].includes(status)) throw new ClaixValidationError(message, options);
   if (status >= 500) throw new ClaixAPIError(message, options);

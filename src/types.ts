@@ -52,6 +52,7 @@ export type GuardCheckInput = TenantInput & RequestOptions & {
   sql: string;
   params?: unknown[] | Record<string, unknown>;
   decisionId?: string;
+  dryRun?: boolean;
   reason?: string;
   metadata?: Record<string, unknown>;
   agentId?: string;
@@ -88,6 +89,28 @@ export type GuardPlanSummary = {
   indexUsed: string | null;
   estimatedRows: number | null;
   totalCost: number | null;
+  unindexedForeignKey?: string | null;
+};
+
+export type ChangesPreviewRow = {
+  pk: string | Record<string, unknown> | null;
+  changedColumns?: string[];
+  before: Record<string, unknown> | null;
+  after: Record<string, unknown> | null;
+};
+
+export type ChangesPreview = {
+  operation: "insert" | "update" | "delete";
+  table: string;
+  totalRows: number;
+  truncated: boolean;
+  redactedColumns: string[];
+  rows: ChangesPreviewRow[];
+};
+
+export type FailedInvariant = {
+  name: string;
+  pk: string;
 };
 
 export type GuardDecision = {
@@ -109,6 +132,8 @@ export type GuardDecision = {
   needsApproval: boolean;
   requestId: string | null;
   planSummary: GuardPlanSummary | null;
+  dryRun: boolean;
+  changesPreview: ChangesPreview | null;
   raw: unknown;
 };
 
@@ -134,6 +159,7 @@ export type ApprovalRecord = {
   reason: string | null;
   rows: number | null;
   sql: string | null;
+  changesPreview: ChangesPreview | null;
   raw: unknown;
 };
 
@@ -156,6 +182,7 @@ export type RollbackGetResult = {
   expectedRowCount: number | null;
   createdAt: string | null;
   expiresAt: string | null;
+  expired: boolean;
   appliedAt: string | null;
   sqlAvailable: boolean;
   sql: string | null;
@@ -164,15 +191,28 @@ export type RollbackGetResult = {
   raw: unknown;
 };
 
+export type RollbackVerifyStatus =
+  | "ready_to_revert"
+  | "drifted"
+  | "invariant_drifted"
+  | "expired"
+  | "write_not_applied"
+  | "not_applied"
+  | "applied"
+  | string;
+
 export type RollbackVerifyResult = {
   id: string;
   decisionId: string;
-  status: string;
+  status: RollbackVerifyStatus;
   canRevert: boolean;
   driftedPks: string[];
+  failedInvariants: FailedInvariant[];
   rows: number;
   table: string | null;
   scope: string | null;
+  expiresAt: string | null;
+  expired: boolean;
   raw: unknown;
 };
 

@@ -101,10 +101,33 @@ export class ClaixRollbackDriftError extends ClaixError {
   }
 }
 
+export class ClaixRollbackInvariantDriftError extends ClaixRollbackDriftError {
+  readonly failedInvariants: Array<{ name: string; pk: string }>;
+
+  constructor(
+    message: string,
+    options: ClaixErrorOptions & { driftedPks?: string[]; failedInvariants?: Array<{ name: string; pk: string }> } = {},
+  ) {
+    super(message, options);
+    this.name = "ClaixRollbackInvariantDriftError";
+    this.failedInvariants = options.failedInvariants ?? [];
+  }
+}
+
 export class ClaixConflictError extends ClaixError {
   constructor(message: string, options: ClaixErrorOptions = {}) {
     super(message, options);
     this.name = "ClaixConflictError";
+  }
+}
+
+export class ClaixRollbackExpiredError extends ClaixConflictError {
+  readonly expiresAt: string | null;
+
+  constructor(message: string, options: ClaixErrorOptions & { expiresAt?: string | null } = {}) {
+    super(message, options);
+    this.name = "ClaixRollbackExpiredError";
+    this.expiresAt = options.expiresAt ?? null;
   }
 }
 
@@ -172,11 +195,28 @@ export function flattenDriftedPks(drifted: unknown): string[] {
   const out: string[] = [];
   for (const item of drifted) {
     if (Array.isArray(item)) {
-      const text = item.map((part) => (part == null ? "NULL" : String(part))).join(",");
+      const text = item.map((part) => (part == null ? "NULL" : publicPk(String(part)))).join(",");
       if (text) out.push(text);
     } else if (item != null) {
-      out.push(String(item));
+      out.push(publicPk(String(item)));
     }
+  }
+  return out;
+}
+
+function publicPk(value: string): string {
+  return /^(?:i|r):/.test(value) ? value.slice(2) : value;
+}
+
+export function normalizeFailedInvariants(value: unknown): Array<{ name: string; pk: string }> {
+  if (!Array.isArray(value)) return [];
+  const out: Array<{ name: string; pk: string }> = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const row = item as Record<string, unknown>;
+    if (typeof row.name !== "string" || !row.name) continue;
+    const pk = row.pk == null ? "" : publicPk(String(row.pk));
+    out.push({ name: row.name, pk });
   }
   return out;
 }

@@ -29,6 +29,17 @@ export function createClaixTools(session: { tenantId: number; userId: string }) 
           actorId: session.userId,
         }),
     }),
+    previewCancel: tool({
+      description: "READ ONLY preview of cancelling one pending order. Does not write.",
+      inputSchema: z.object({ orderId: z.number().int() }),
+      execute: async ({ orderId }) =>
+        claix.guard.preview({
+          sql: "UPDATE orders SET status = ?, notes = ? WHERE id = ?",
+          params: ["cancelled", "cancelled_by_agent", orderId],
+          tenantId: session.tenantId,
+          actorId: session.userId,
+        }),
+    }),
     cancelOrder: tool({
       description: "Cancel one pending order after Guard allows it.",
       inputSchema: z.object({ orderId: z.number().int() }),
@@ -42,7 +53,8 @@ export function createClaixTools(session: { tenantId: number; userId: string }) 
           });
         } catch (error) {
           if (error instanceof ClaixApprovalRequiredError) {
-            return { paused: true, decisionId: error.decisionId };
+            const decision = error.decision as { changesPreview?: unknown } | undefined;
+            return { paused: true, decisionId: error.decisionId, changesPreview: decision?.changesPreview ?? null };
           }
           throw error;
         }

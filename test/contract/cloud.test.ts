@@ -116,7 +116,7 @@ describe("Claix Cloud wire contract", () => {
     const client = new ClaixClient({ apiKey: "claix-cloud-test-key", fetch });
     const shown = await client.rollback.get("1a2b3c4d-5e6f-4789-a012-3456789abcde");
     const verified = await client.rollback.verify("1a2b3c4d-5e6f-4789-a012-3456789abcde");
-    expect(calls[0]?.url).toBe("https://www.claix.dev/rollback/1a2b3c4d-5e6f-4789-a012-3456789abcde");
+    expect(calls[0]?.url).toBe("https://www.claix.dev/rollback/1a2b3c4d-5e6f-4789-a012-3456789abcde?include_sql=1");
     expect(calls[0]?.method).toBe("GET");
     expect(calls[0]?.headers["x-api-key"]).toBe("claix-cloud-test-key");
     expect(calls[1]?.url).toBe("https://www.claix.dev/rollback/1a2b3c4d-5e6f-4789-a012-3456789abcde/verify");

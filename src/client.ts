@@ -13,9 +13,10 @@ import {
   ClaixPolicyDeniedError,
   flattenDriftedPks,
   maskKey,
+  normalizeFailedInvariants,
 } from "./errors.js";
 import { tenantBody, tenantHeaders } from "./headers.js";
-import { normalizeDecision, normalizeRetrieve } from "./normalize.js";
+import { normalizeChangesPreview, normalizeDecision, normalizeRetrieve } from "./normalize.js";
 import { normalizeParams } from "./params.js";
 import { cloudPath, corePath, Transport, type FetchLike } from "./transport.js";
 import type {
@@ -208,6 +209,10 @@ export class ClaixClient {
 
   readonly guard = {
     check: (input: GuardCheckInput | string, maybe?: Omit<GuardCheckInput, "sql">) => this.checkSql(input, maybe),
+    preview: (input: GuardCheckInput | string, maybe?: Omit<GuardCheckInput, "sql">) => {
+      const request: GuardCheckInput = typeof input === "string" ? { sql: input, ...(maybe ?? {}) } : input;
+      return this.checkSql({ ...request, dryRun: true });
+    },
     execute: <TResult = unknown>(input: GuardCheckInput & { executor?: GuardExecutor<TResult> }) => this.executeGuarded(input),
     redeem: (decisionId: string, input: Omit<GuardCheckInput, "decisionId">) => this.checkSql({ ...input, decisionId }),
   };
@@ -239,10 +244,14 @@ export class ClaixClient {
     const request: GuardCheckInput = typeof input === "string" ? { sql: input, ...(maybe ?? {}) } : input;
     const sql = request.sql?.trim();
     if (!sql) throw new ClaixConfigError("sql is required.");
+    if (request.dryRun === true && request.decisionId) {
+      throw new ClaixConfigError("dryRun cannot be combined with decisionId. Preview the write, or redeem the approval, not both.");
+    }
     const body: Record<string, unknown> = { sql };
     const params = normalizeParams(request.params);
     if (params !== undefined) body.params = params;
     if (request.decisionId) body.decision_id = request.decisionId;
+    if (request.dryRun === true) body.dry_run = true;
     const connectionId = request.connectionId ?? this.connectionId;
     if (this.mode === "cloud" && connectionId) body.connection_id = connectionId;
     const path = this.mode === "cloud" ? cloudPath(this.#config, "check") : corePath("check");
@@ -260,7 +269,13 @@ export class ClaixClient {
   }
 
   private async executeGuarded<TResult>(input: GuardCheckInput & { executor?: GuardExecutor<TResult> }): Promise<GuardExecuteResult<TResult>> {
+    if (input.dryRun === true) {
+      throw new ClaixConfigError("guard.execute() cannot run a dry run. Use guard.preview() or guard.check({ dryRun: true }).");
+    }
     const decision = await this.checkSql(input);
+    if (decision.dryRun) {
+      throw new ClaixConfigError("Guard returned dry_run: true. Use guard.preview() or guard.check({ dryRun: true }); execute() will not call a local executor.");
+    }
     if (decision.code === "approval_state_drift") {
       throw new ClaixApprovalDriftError(decision.reason ?? "The approved rows changed before redeem.", {
         code: decision.code,
@@ -368,6 +383,7 @@ export class ClaixClient {
       reason: typeof row.reason === "string" ? row.reason : null,
       rows: typeof row.rows === "number" ? row.rows : null,
       sql: typeof row.sql === "string" ? row.sql : null,
+      changesPreview: normalizeChangesPreview(row.changes_preview),
       raw: value,
     };
   }
@@ -377,7 +393,7 @@ export class ClaixClient {
     if (!id) throw new ClaixConfigError("rollbackId is required.");
     const includeSql = options.includeSql !== false;
     const path = this.mode === "cloud" ? cloudPath(this.#config, "get", id) : corePath("get", id);
-    const query = includeSql ? "" : "?include_sql=0";
+    const query = includeSql ? "?include_sql=1" : "?include_sql=0";
     const payload = await this.#transport.request({
       method: "GET",
       path: `${path}${query}`,
@@ -397,6 +413,7 @@ export class ClaixClient {
       expectedRowCount: typeof body.expected_row_count === "number" ? body.expected_row_count : null,
       createdAt: typeof body.created_at === "string" ? body.created_at : null,
       expiresAt: typeof body.expires_at === "string" ? body.expires_at : null,
+      expired: body.expired === true,
       appliedAt: typeof body.applied_at === "string" ? body.applied_at : null,
       sqlAvailable: body.sql_available === true || typeof body.sql === "string",
       sql: typeof body.sql === "string" ? body.sql : null,
@@ -427,9 +444,12 @@ export class ClaixClient {
       status,
       canRevert: status === "ready_to_revert",
       driftedPks: flattenDriftedPks(body.drifted),
+      failedInvariants: normalizeFailedInvariants(body.failed_invariants),
       rows: typeof body.rows === "number" ? body.rows : 0,
       table: typeof body.table === "string" ? body.table : null,
       scope: typeof body.scope === "string" ? body.scope : null,
+      expiresAt: typeof body.expires_at === "string" ? body.expires_at : null,
+      expired: body.expired === true || status === "expired",
       raw: payload,
     };
   }

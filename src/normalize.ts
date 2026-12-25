@@ -1,4 +1,12 @@
-import type { GuardDecision, GuardPlanSummary, GuardRollbackSummary, GuardViolation, RetrieveResult } from "./types.js";
+import type {
+  ChangesPreview,
+  ChangesPreviewRow,
+  GuardDecision,
+  GuardPlanSummary,
+  GuardRollbackSummary,
+  GuardViolation,
+  RetrieveResult,
+} from "./types.js";
 
 function asRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -146,18 +154,61 @@ export function normalizeDecision(payload: unknown): GuardDecision {
     needsApproval,
     requestId: asString(body.decision_id),
     planSummary: normalizePlanSummary(body.plan_summary),
+    dryRun: body.dry_run === true,
+    changesPreview: normalizeChangesPreview(body.changes_preview),
     raw: payload,
   };
+}
+
+export function normalizeChangesPreview(value: unknown): ChangesPreview | null {
+  const row = asRecord(value);
+  const operation = asString(row.operation);
+  const table = asString(row.table);
+  if (operation !== "insert" && operation !== "update" && operation !== "delete") return null;
+  if (!table) return null;
+  const rows = Array.isArray(row.rows) ? row.rows.map(normalizePreviewRow) : [];
+  return {
+    operation,
+    table,
+    totalRows: asNumber(row.total_rows) ?? rows.length,
+    truncated: row.truncated === true,
+    redactedColumns: stringList(row.redacted_columns) ?? [],
+    rows,
+  };
+}
+
+function normalizePreviewRow(value: unknown): ChangesPreviewRow {
+  const row = asRecord(value);
+  const changed = stringList(row.changed_columns);
+  return {
+    pk: previewPk(row.pk),
+    ...(changed ? { changedColumns: changed } : {}),
+    before: row.before && typeof row.before === "object" && !Array.isArray(row.before)
+      ? row.before as Record<string, unknown>
+      : null,
+    after: row.after && typeof row.after === "object" && !Array.isArray(row.after)
+      ? row.after as Record<string, unknown>
+      : null,
+  };
+}
+
+function previewPk(value: unknown): string | Record<string, unknown> | null {
+  if (value == null) return null;
+  if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") return String(value);
+  if (typeof value === "object" && !Array.isArray(value)) return value as Record<string, unknown>;
+  return String(value);
 }
 
 function normalizePlanSummary(value: unknown): GuardPlanSummary | null {
   const row = asRecord(value);
   const scanType = asString(row.scan_type);
   if (!scanType) return null;
+  const unindexedForeignKey = asString(row.unindexed_foreign_key) ?? asString(row.inbound_fk);
   return {
     scanType,
     indexUsed: asString(row.index_used),
     estimatedRows: asNumber(row.estimated_rows),
     totalCost: asNumber(row.total_cost),
+    ...(unindexedForeignKey ? { unindexedForeignKey } : {}),
   };
 }

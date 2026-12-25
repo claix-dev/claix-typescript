@@ -9,7 +9,7 @@ export const openaiTools = [
     type: "function" as const,
     function: {
       name: "retrieve_order",
-      description: "Read one order for the signed-in tenant.",
+      description: "Read one order for the signed-in tenant. Masked PII columns appear on maskedColumns.",
       parameters: {
         type: "object",
         properties: { orderId: { type: "integer" } },
@@ -67,6 +67,14 @@ export async function runOpenAiTool(
       actorId: session.userId,
     });
   }
+  if (name === "preview_cancel") {
+    return claix.guard.preview({
+      sql: "UPDATE orders SET status = ?, notes = ? WHERE id = ?",
+      params: ["cancelled", "cancelled_by_agent", args.orderId],
+      tenantId: session.tenantId,
+      actorId: session.userId,
+    });
+  }
   if (name === "cancel_order") {
     try {
       return await claix.guard.execute({
@@ -77,7 +85,8 @@ export async function runOpenAiTool(
       });
     } catch (error) {
       if (error instanceof ClaixApprovalRequiredError) {
-        return { paused: true, decisionId: error.decisionId };
+        const decision = error.decision as { changesPreview?: unknown } | undefined;
+        return { paused: true, decisionId: error.decisionId, changesPreview: decision?.changesPreview ?? null };
       }
       throw error;
     }
@@ -85,7 +94,7 @@ export async function runOpenAiTool(
   if (name === "rollback_write") {
     const rollbackId = String(args.rollbackId);
     const verified = await claix.rollback.verify(rollbackId);
-    if (!verified.canRevert) return verified;
+    if (!verified.canRevert) return { ...verified, failedInvariants: verified.failedInvariants };
     return claix.rollback.apply(rollbackId, { tenantId: session.tenantId });
   }
   throw new Error(`Unknown tool ${name}`);

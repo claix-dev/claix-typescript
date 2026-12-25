@@ -9,9 +9,12 @@ const SECRET = "claix-super-secret-agent-key-xyz";
 describe("secret hygiene", () => {
   it("never prints the api key from inspect, JSON, or error strings", async () => {
     const { fetch } = createMockFetch(() => jsonResponse(401, { error: "invalid_api_key", message: "Invalid API key." }));
-    const client = new ClaixClient({ apiKey: SECRET, mode: "core", baseUrl: "http://127.0.0.1:8787", fetch });
+    const admin = "claix-super-secret-admin-key-xyz";
+    const client = new ClaixClient({ apiKey: SECRET, adminKey: admin, mode: "core", baseUrl: "http://127.0.0.1:8787", fetch });
     expect(inspect(client)).not.toContain(SECRET);
+    expect(inspect(client)).not.toContain(admin);
     expect(JSON.stringify(client)).not.toContain(SECRET);
+    expect(JSON.stringify(client)).not.toContain(admin);
     expect(String(client)).not.toContain(SECRET);
     try {
       await client.guard.check({ sql: "UPDATE orders SET status = 'x' WHERE id = 1" });

@@ -75,7 +75,20 @@ const result = await core.retrieve({
   variables: { order_id: 101 },
   tenantId: session.tenantId,
 });
-console.log(result.rows, result.rowCount, result.truncated);
+console.log(result.rows, result.rowCount, result.truncated, result.maskedColumns);
+```
+
+When a route exposes a PII column through a SQL mask (`email`, `last4`, `phone`, `prefix`, `redact`), Retrieve returns the masked value and lists the column on `maskedColumns`:
+
+```ts
+const contact = await core.retrieve({
+  agent: "acme-portal",
+  route: "order-contact",
+  variables: { order_id: 101 },
+  tenantId: session.tenantId,
+});
+// contact.rows[0].customer_email === "a***@acme.com"
+// contact.maskedColumns === ["customer_email"]
 ```
 
 On **Claix Cloud**, Retrieve currently accepts `questions` (the hosted function plans SQL inside the allow-listed routes):
@@ -95,6 +108,18 @@ The SDK sends tenant identity as `x-claix-tenant-vars` and, on Retrieve, also as
 ## 2. Guard — writes
 
 `POST /check-sql` is deterministic. A deny is still HTTP 200: read `allowed` / `status`. `guard.check()` returns that decision. `guard.execute()` throws `ClaixPolicyDeniedError`.
+
+`guard.preview()` (or `guard.check({ dryRun: true })`) is a READ ONLY simulation. It returns `dryRun: true`, `executed: false`, `changesPreview` (`before` → `after`, with secrets redacted) and `planSummary`. Never pass `dryRun: true` to `guard.execute()`: the SDK throws `ClaixConfigError` and does not call a local executor.
+
+```ts
+const preview = await core.guard.preview({
+  sql: "UPDATE orders SET status = $1 WHERE id = $2",
+  params: ["cancelled", 101],
+  tenantId: session.tenantId,
+});
+console.log(preview.changesPreview?.rows[0]?.before, preview.changesPreview?.rows[0]?.after);
+console.log(preview.planSummary);
+```
 
 When the matching Guard has `execute_on_allow: true`, Claix runs the DML itself and returns `executed: true`. The SDK then **does not** call your local executor.
 
@@ -136,7 +161,7 @@ try {
   });
 } catch (error) {
   if (error instanceof ClaixApprovalRequiredError) {
-    await notifySlack(error.decisionId);
+    await notifySlack(error.decisionId, error.decision?.changesPreview);
   }
 }
 ```
@@ -167,10 +192,17 @@ const verified = await core.rollback.verify(rollbackId);
 if (verified.status === "drifted") {
   // A human edited the row. driftedPks is readable, e.g. ["101"]
   console.log(verified.driftedPks);
+} else if (verified.status === "invariant_drifted") {
+  // A sibling-table probe failed, e.g. [{ name: "no_refund_issued", pk: "101" }]
+  console.log(verified.failedInvariants);
+} else if (verified.status === "expired") {
+  console.log(verified.expiresAt);
 } else if (verified.canRevert) {
   await core.rollback.apply(rollbackId);
 }
 ```
+
+`rollback.apply()` throws `ClaixRollbackDriftError` on `rollback_drifted`, `ClaixRollbackInvariantDriftError` on `rollback_invariant_drifted`, and `ClaixRollbackExpiredError` on `rollback_expired`.
 
 `rollback.get()` maps to `GET /rollback/{id}`. `rollback.verify()` maps to `POST /rollback/{id}/verify`. `rollback.apply()` maps to `POST /rollback/{id}/apply` and verifies again before it writes.
 
@@ -178,12 +210,14 @@ if (verified.status === "drifted") {
 
 | Class | When |
 | --- | --- |
-| `ClaixConfigError` | Missing key, check-only write without executor, unsupported mode call |
+| `ClaixConfigError` | Missing key, check-only write without executor, `dryRun` on `execute`, `dryRun` + `decisionId`, unsupported mode call |
 | `ClaixAuthError` | 401 / credential 403 |
-| `ClaixPolicyDeniedError` | Guard deny, `rollback_apply_disabled` |
-| `ClaixApprovalRequiredError` | `needs_approval` (`error.decisionId`) |
+| `ClaixPolicyDeniedError` | Guard deny (`full_table_scan_blocked`, `estimated_rows_exceeded`, `plan_cost_exceeded`, `unindexed_foreign_key_blocked`, `rollback_unsafe_cascade`, `rollback_unsafe_trigger`), `rollback_apply_disabled` |
+| `ClaixApprovalRequiredError` | `needs_approval` (`error.decisionId`, `error.decision.changesPreview`) |
 | `ClaixApprovalDriftError` | `approval_state_drift` |
 | `ClaixRollbackDriftError` | apply 409 `rollback_drifted` (`error.driftedPks`) |
+| `ClaixRollbackInvariantDriftError` | apply 409 `rollback_invariant_drifted` (`error.failedInvariants`) |
+| `ClaixRollbackExpiredError` | apply 409 `rollback_expired` (`error.expiresAt`) |
 | `ClaixConflictError` | other 409 rollback / approval races |
 | `ClaixRateLimitError` | 429 |
 | `ClaixTimeoutError` / `ClaixConnectionError` | abort or transport failure |
